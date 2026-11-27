@@ -678,3 +678,72 @@ cargo test --manifest-path rust/quant_engine/Cargo.toml
 - The allocator uses public OHLCV candles and heuristic strategy scores; it is not a proven optimal portfolio optimizer and does not guarantee returns.
 - No order is placed, canceled or amended at OKX. Before any manual order, verify the live order book, spread, slippage, fees, \`tickSz\`, \`lotSz\` and \`minSz\`.
 - Grid inventory, false Darvas breakouts, DCA exposure and crypto price gaps can all cause losses. The report is a research plan, not a personal financial recommendation.
+
+
+## Probability Forecast Engine — Monte Carlo, Wyckoff, Benner, prediction markets and three AIs
+
+Phiên bản 0.6.0 bổ sung lớp dự báo kịch bản. Mục tiêu là tạo phân phối giá, nêu rõ bất định và lưu dự báo để có thể kiểm định; không hứa hẹn 100% chính xác.
+
+### Engine tính xác suất như thế nào?
+
+Mỗi tài sản BTC/ETH/SOL được mô phỏng riêng trên các mốc 1, 7, 30 và 90 ngày. Mỗi mốc có tối đa 50.000 đường đi kết thúc, mặc định 6.000 đường. Ensemble gồm:
+- Moving block bootstrap (50%): lấy mẫu theo các khối lợi suất lịch sử nhằm giữ lại một phần phụ thuộc ngắn hạn/cluster biến động.
+- Student-t (30%): mô hình hóa đuôi dày hơn phân phối chuẩn.
+- Gaussian (20%): mô hình tham chiếu đơn giản.
+- Drift lịch sử được co về 0 để tránh ngoại suy một đoạn tăng/giảm ngắn thành xu hướng vĩnh viễn.
+
+Báo cáo gồm P(giá cuối kỳ cao hơn hiện tại), P(giảm), P(lãi/lỗ từ 5% và 10%), giá P05/P10/P25/P50/P75/P90/P95, kết quả từng mô hình và sai số Monte Carlo. Đây là **tần suất mô phỏng có điều kiện theo giả định**, chưa phải xác suất thực tế đã hiệu chuẩn. Sai số Monte Carlo không bao gồm sai số mô hình, dữ liệu hay cú sốc.
+
+### Wyckoff và Samuel Benner
+
+Wyckoff được đánh dấu bằng một bộ heuristic nhìn vào biên giao dịch, xu hướng, volume, spring và upthrust. Nhãn chỉ là giả thuyết định lượng để xem xét; không khẳng định phát hiện đúng pha A–E như một sự thật khách quan.
+
+Benner được báo cáo dưới dạng chú thích lịch năm. Trọng số của Benner trong xác suất engine được khóa ở **0%**: sơ đồ lịch sử Mỹ thế kỷ 19 không phải mô hình đã kiểm chứng cho BTC/ETH/SOL. Không ép năm “mua/bán” vào phân phối mô phỏng.
+
+### Prediction markets
+
+Adapter đọc các snapshot công khai của Polymarket Gamma API và Kalshi public market data, không dùng tài khoản hoặc API key giao dịch. Bot hiển thị câu hỏi, xác suất YES, volume/liquidity có sẵn và thời hạn. Xác suất YES chỉ đúng với ngữ nghĩa và điều kiện thanh toán của chính hợp đồng đó. Không gộp hợp đồng khác ngưỡng/khác hạn thành xác suất giá chung; nếu API không truy cập được, lỗi được báo riêng thay vì bịa dữ liệu.
+
+### Ba AI web chatbot — nhập thủ công
+
+Chạy bot:
+- `/forecast ALL 6000`: mô phỏng BTC, ETH, SOL.
+- `/forecast BTC 10000`: chỉ mô phỏng BTC với 10.000 kịch bản cho mỗi horizon.
+- `/ai-prompts`: cập nhật dữ liệu engine và gửi ba prompt chuyên biệt.
+- `/ai-forecast`: xem những dự báo AI đã nhập và mức độ bất đồng.
+- Dán JSON ở cuối phản hồi AI vào Telegram bot. Hệ thống nhận `provider=chatgpt|deepseek|gemini`, `as_of` có múi giờ và các dòng `forecasts`. Mỗi dự báo có xác suất giá đóng cửa tăng tại đúng horizon, các quantile giá, lý do và URL nguồn.
+
+Vai trò của các prompt:
+- ChatGPT: kiểm toán giả định định lượng và phản biện đầu ra engine.
+- DeepSeek: xây dựng bear/base/bull và kiểm tra xác suất/đuôi phân phối độc lập.
+- Gemini: kiểm tra dữ liệu mới, nguồn, prediction markets và bằng chứng trái chiều.
+
+Mỗi AI được hỏi độc lập. Bot tóm tắt median và độ phân tán giữa các AI, **không tự động gộp thành một xác suất duy nhất** và không dùng confidence do AI tự khai như độ chính xác đã được chứng minh. ChatGPT/DeepSeek/Gemini bản web không được điều khiển tự động; bạn phải tự dán prompt và nhập JSON.
+
+### Chạy bằng CLI
+
+```powershell
+python -m quant_okx.cli --forecast --bar 4H --limit 300 --forecast-simulations 6000
+python -m quant_okx.cli --forecast-prompts --bar 4H --limit 300
+python -m quant_okx.cli --import-ai-forecast .\chatgpt_forecast.json
+python -m quant_okx.cli --ai-forecast-consensus
+```
+
+Lịch sử AI lưu tại `data/ai_forecasts.jsonl` và được .gitignore loại khỏi GitHub.
+
+### Giới hạn dữ liệu và xác suất
+
+- Adapter hiện dùng tối đa 300 nến gần nhất cho mỗi lần chạy. Với 4H chỉ tương đương tối đa khoảng 50 ngày dữ liệu; không đại diện cho nhiều chu kỳ thị trường.
+- Wyckoff chỉ dùng một cửa sổ ngắn của nến có sẵn; cần lịch sử dài hơn và volume đáng tin cậy để đánh giá tốt hơn.
+- Event study halving hiện có bốn lần halving đã xảy ra; cỡ mẫu nhỏ và không thể suy ra chu kỳ tương lai tất định.
+- Polymarket/Kalshi có thể không có hợp đồng crypto phù hợp; hợp đồng có thanh khoản mỏng hoặc spread rộng có thể cho tín hiệu không đáng tin.
+- Chưa có bộ hiệu chuẩn walk-forward dài hạn và đủ mẫu cho từng tài sản/horizon. Vì vậy, trường calibration luôn ghi NOT_CALIBRATED.
+- Các mô hình mô phỏng hiện độc lập từng coin; chưa mô phỏng tương quan BTC–ETH–SOL hay tail dependence danh mục.
+- Đây là hệ thống nghiên cứu, không phải lời khuyên đầu tư, không đặt lệnh và không đảm bảo lợi nhuận.
+
+### Kiểm thử
+
+```powershell
+python -m pytest tests/test_probability_engine.py tests/test_ai_forecasts.py -q
+python -m pytest -q
+```

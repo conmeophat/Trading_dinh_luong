@@ -95,7 +95,10 @@ def minimum_exit_price(
     hurdle = _d(min_net_profit_pct)
     if q <= ZERO or entry_cost <= ZERO or fee < ZERO or fee >= ONE or hurdle < _d("1.5"):
         raise ValueError("Invalid quantity/cost/fee or minimum profit below 1.5%.")
-    required_net_proceeds = entry_cost * (ONE + hurdle / HUNDRED)
+    # Decimal division is finite-context arithmetic. Add a tiny profit-side
+    # buffer so a repeating-decimal result can never round below the hurdle.
+    rounding_buffer_pct = _d("0.00000001")
+    required_net_proceeds = entry_cost * (ONE + (hurdle + rounding_buffer_pct) / HUNDRED)
     return required_net_proceeds / (q * (ONE - fee))
 
 

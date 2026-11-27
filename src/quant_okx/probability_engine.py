@@ -365,7 +365,7 @@ def forecast_asset(
     *,
     bar: str | None = None,
     candle_limit: int | None = None,
-    history_limit: int = 2500,
+    history_limit: int | None = None,
     simulations: int = 6000,
     include_prediction_markets: bool = True,
 ) -> dict[str, Any]:
@@ -377,10 +377,10 @@ def forecast_asset(
     settings = load_settings()
     effective_bar = (bar or settings.bar).upper()
     limit = candle_limit if candle_limit is not None else history_limit
-    if not 100 <= limit <= 5000:
-        raise ValueError("forecast cần từ 100 đến 5.000 nến lịch sử đã đóng.")
+    if limit is not None and not 100 <= limit <= 100000:
+        raise ValueError("history_limit phải từ 100 đến 100.000 nến, hoặc None để lấy toàn bộ.")
     client = OKXPublicClient(settings.base_url)
-    candles = client.get_history_candles(pair, effective_bar, limit, closed_only=True)
+    candles = client.get_history_candles(pair, effective_bar, limit=limit, closed_only=True)
     if len(candles) < 100:
         raise RuntimeError(f"{pair}: chỉ có {len(candles)} nến đã đóng; cần ít nhất 100.")
     result = forecast_from_candles(
@@ -390,6 +390,14 @@ def forecast_asset(
         result["tracking_records_added"] = record_engine_forecast(result)
     except Exception as exc:
         result["tracking_warning"] = str(exc)
+    result["history_collection"] = {
+        "mode": candles.attrs.get("history_mode", "unknown"),
+        "history_complete": candles.attrs.get("history_complete"),
+        "safety_cap_reached": candles.attrs.get("history_safety_cap_reached", False),
+        "oldest_candle_utc": str(candles.iloc[0]["timestamp"]),
+        "newest_candle_utc": str(candles.iloc[-1]["timestamp"]),
+        "rows": len(candles),
+    }
     if include_prediction_markets:
         try:
             from .prediction_markets import fetch_prediction_market_context
@@ -403,7 +411,7 @@ def forecast_all_assets(
     *,
     bar: str | None = None,
     candle_limit: int | None = None,
-    history_limit: int = 2500,
+    history_limit: int | None = None,
     simulations: int = 6000,
 ) -> dict[str, Any]:
     reports = []

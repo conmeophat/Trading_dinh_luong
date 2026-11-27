@@ -1133,11 +1133,11 @@ class TelegramQuantBot:
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
-                timeout=180,
+                timeout=600,
             )
             report = __import__("json").loads(completed.stdout)
         except subprocess.TimeoutExpired:
-            self.send_text(chat_id, "Phân tích mất quá 180 giây. Hãy thử lại sau.")
+            self.send_text(chat_id, "Phân tích mất quá 600 giây khi tải lịch sử đầy đủ. Hãy kiểm tra mạng/OKX hoặc dùng CLI với --history-limit để giới hạn dữ liệu.")
             return
         except subprocess.CalledProcessError as exc:
             detail = (exc.stderr or exc.stdout or "Không có log chi tiết.")[-2500:]

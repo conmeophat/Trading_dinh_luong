@@ -1083,7 +1083,6 @@ class TelegramQuantBot:
                 quantity,
                 budget,
                 bar=self.bar,
-                candle_limit=self.candle_limit,
             )
         except (ValueError, RuntimeError) as exc:
             self.send_text(chat_id, "Không tạo được kế hoạch DCA:\n" + str(exc))

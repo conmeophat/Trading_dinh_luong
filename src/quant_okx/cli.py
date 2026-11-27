@@ -205,6 +205,9 @@ def main() -> None:
             atr_sizing_multiple=settings.atr_sizing_multiple,
             min_net_profit_pct=settings.min_net_profit_pct,
             daily_return_target_pct=settings.daily_return_target_pct,
+            daily_return_target_step_pct=settings.daily_return_target_step_pct,
+            weekly_return_target_pct=settings.weekly_return_target_pct,
+            assumed_additional_latency_ms=settings.assumed_additional_latency_ms,
         )
         signal = result.latest_signal
         brain = (
@@ -282,6 +285,9 @@ def main() -> None:
                 "total_fees": result.total_fees,
                 "min_net_profit_pct_to_sell": result.min_net_profit_pct,
                 "daily_return_target_pct": result.daily_return_target_pct,
+                "daily_return_target_step_pct": result.daily_return_target_step_pct,
+                "daily_target_escalation_policy": "1.5% initial, +0.5 percentage points after each consecutive missed VN calendar day; reset to 1.5% after a hit",
+                "daily_performance": result.daily_performance,
                 "daily_observation_days": result.daily_observation_days,
                 "daily_target_days_met": result.daily_target_days_met,
                 "daily_target_hit_rate_pct": result.daily_target_hit_rate_pct,
@@ -292,23 +298,40 @@ def main() -> None:
                 "annualized_sharpe_ratio": result.annualized_sharpe_ratio,
                 "annualized_sortino_ratio": result.annualized_sortino_ratio,
                 "max_drawdown_pct": result.max_drawdown_pct,
+                "weekly_return_target_pct": result.weekly_return_target_pct,
+                "weekly_observation_weeks": result.weekly_observation_weeks,
+                "weekly_target_weeks_met": result.weekly_target_weeks_met,
+                "weekly_target_hit_rate_pct": result.weekly_target_hit_rate_pct,
+                "best_weekly_return_pct": result.best_weekly_return_pct,
+                "worst_weekly_return_pct": result.worst_weekly_return_pct,
+                "weekly_performance": result.weekly_performance,
+                "assumed_additional_latency_ms": result.assumed_additional_latency_ms,
+                "report_timezone": result.report_timezone,
                 "blocked_loss_sell_count": result.blocked_loss_sell_count,
                 "blocked_below_target_sell_count": result.blocked_below_target_sell_count,
                 "unrealized_pnl_after_estimated_exit_fee": result.unrealized_pnl,
                 "open_position": result.open_position,
                 "policy": (
-                    "No loss sale. Sell only when net PnL is positive and net return after "
-                    "entry+exit fees is at least the configured profit floor. Open positions "
-                    "are not force-closed at the end of the sample."
+                    "No loss sale. SELL only when net PnL after estimated entry and exit "
+                    "fees is positive and net return is at least +1.5%. Daily and weekly "
+                    "targets are scorecard benchmarks, never forced entries or position-size escalation."
+                ),
+                "latency_policy": (
+                    "ASSUMED_ADDITIONAL_LATENCY_MS applies only as a backtest assumption. "
+                    "No live execution is implemented; market/network/order/fill latency is not zero or guaranteed."
                 ),
             },
         })
 
     report = {
         "risk_notice": (
-            "Daily return target is a benchmark, not a guarantee. No-loss selling can keep "
-            "capital locked in a falling asset indefinitely; marked-to-market equity can fall."
+            "Daily return escalation and weekly >20% target are benchmarks, not guarantees. "
+            "No-loss selling can lock capital in a falling asset indefinitely; marked-to-market equity can fall. "
+            "Targets never force a new trade or larger position."
         ),
+        "report_timezone": "Asia/Ho_Chi_Minh",
+        "history_policy": "All available OKX historical candles by default, subject to API retention and 100000-bar safety cap; earliest retrieved timestamp is reported per asset.",
+        "assumed_additional_latency_ms": settings.assumed_additional_latency_ms,
         "news_intelligence": {
             "latest_assessment_as_of": latest_news.get("as_of") if latest_news else None,
             "latest_assessment_imported_at": latest_news.get("imported_at") if latest_news else None,

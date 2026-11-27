@@ -2736,4 +2736,87 @@ mod tests {
         assert!(evaluate_portfolio_brain(candles, config).is_err());
     }
 
+
+    fn account_candidate(
+        instrument: &str,
+        regime: &str,
+        strategy: &str,
+        holding: bool,
+    ) -> AccountAssetCandidate {
+        AccountAssetCandidate {
+            instrument: instrument.to_string(),
+            current_price: 100.0,
+            quant_score: 55.0,
+            confidence_pct: 80.0,
+            regime: regime.to_string(),
+            action: if strategy == "QUANT_TREND_FOLLOWING" { "BUY" } else { "HOLD" }.to_string(),
+            selected_strategy: strategy.to_string(),
+            overall_gate: "RESEARCH_SIGNAL_ONLY".to_string(),
+            darvas_status: "INSIDE_DARVAS_BOX".to_string(),
+            darvas_trigger_price: None,
+            grid_status: if strategy == "GRID_RANGE_MARKET" { "ACTIVE_RESEARCH_GRID" } else { "BLOCKED_BY_MARKET_REGIME" }.to_string(),
+            grid_buy_levels: if strategy == "GRID_RANGE_MARKET" {
+                vec![GridRungOutput {
+                    level: 1,
+                    buy_price: 98.0,
+                    take_profit_price: 100.0,
+                    allocation_usdt: 20.0,
+                    estimated_quantity_before_exchange_rounding: 0.2,
+                    estimated_net_edge_after_fees_pct: 1.0,
+                }]
+            } else { Vec::new() },
+            average_entry_price: if holding { 110.0 } else { 0.0 },
+            current_quantity: if holding { 0.5 } else { 0.0 },
+            dca_execution_gate: if holding { Some("MANUAL_REVIEW_ONLY".to_string()) } else { None },
+        }
+    }
+
+    fn account_allocator_config() -> AccountAllocationConfig {
+        AccountAllocationConfig {
+            usdt_balance: "1000".to_string(),
+            fee_rate: "0.001".to_string(),
+            max_deploy_pct: "0.50".to_string(),
+            max_asset_pct: "0.25".to_string(),
+        }
+    }
+
+    #[test]
+    fn account_allocator_obeys_total_and_per_asset_cash_caps():
+        let candidates = vec![
+            account_candidate("BTC-USDT", "range_or_transition", "GRID_RANGE_MARKET", true),
+            account_candidate("ETH-USDT", "range_or_transition", "GRID_RANGE_MARKET", false),
+            account_candidate("SOL-USDT", "bear_trend", "DEFENSIVE_WAIT_FOR_TREND", false),
+        ];
+        let result = allocate_account(candidates, account_allocator_config()).unwrap();
+
+        assert_eq!(result.engine, "rust");
+        assert!(result.total_allocated_usdt <= result.deployment_cap_usdt + 1e-8);
+        assert!(result.recommendations.iter().all(|item| item.allocation_usdt <= 250.0 + 1e-8));
+        let sol = result.recommendations.iter().find(|item| item.instrument == "SOL-USDT").unwrap();
+        assert_eq!(sol.strategy, "HOLD");
+        assert_eq!(sol.allocation_usdt, 0.0);
+        assert!(result.recommendations.iter().any(|item| item.dca_budget_usdt > 0.0));
+    }
+
+    #[test]
+    fn account_allocator_keeps_cash_unallocated_when_all_markets_are_blocked():
+        let candidates = vec![
+            account_candidate("BTC-USDT", "bear_trend", "DEFENSIVE_WAIT_FOR_TREND", false),
+            account_candidate("ETH-USDT", "high_volatility", "DEFENSIVE_NO_NEW_ORDERS", false),
+        ];
+        let result = allocate_account(candidates, account_allocator_config()).unwrap();
+        assert_eq!(result.total_allocated_usdt, 0.0);
+        assert_eq!(result.unallocated_usdt_reserve, 1000.0);
+    }
+
+    #[test]
+    fn account_allocator_rejects_invalid_allocation_limits():
+        let candidates = vec![
+            account_candidate("BTC-USDT", "range_or_transition", "GRID_RANGE_MARKET", false),
+        ];
+        let mut config = account_allocator_config();
+        config.max_deploy_pct = "0.9".to_string();
+        assert!(allocate_account(candidates, config).is_err());
+    }
+
 }

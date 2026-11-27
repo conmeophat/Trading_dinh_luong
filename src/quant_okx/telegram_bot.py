@@ -325,6 +325,7 @@ class TelegramQuantBot:
             chat_id,
             "🤖 QUANT TRADING TELEGRAM BOT\n\n"
             "/report — Phân tích BTC, ETH, SOL bằng dữ liệu OKX và lõi Rust.\n"
+            "/dca BTC AVG_ENTRY QTY BUDGET — Tính các tầng mua trung bình giá xuống.\n"
             "/news — Tạo prompt nghiên cứu tin tức để dán vào ChatGPT web.\n"
             "/score — Xem điểm AI đã nhập gần nhất.\n"
             "/status — Kiểm tra cấu hình và trạng thái dữ liệu.\n"

@@ -59,6 +59,7 @@ def test_calculate_dca_plan_calls_rust_with_closed_ohlcv(monkeypatch):
     assert len(captured["candles"]) == 80
     assert captured["config"]["average_entry_price"] == "120.0"
     assert captured["config"]["budget_usdt"] == "100.0"
+    assert result["history_collection"]["rows"] == 80
 
 
 def test_calculate_dca_plan_rejects_invalid_budgets_before_network(monkeypatch):

@@ -1,0 +1,463 @@
+"""Private Telegram interface for the OKX quantitative research engine.
+
+Run with: python -m quant_okx.telegram_bot
+
+This bot uses Telegram long polling and the existing httpx dependency. It never
+places orders. News scores are imported only as research context.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from .news_intelligence import (
+    DEFAULT_STORE,
+    NewsScoreError,
+    build_news_prompt,
+    import_ai_assessment,
+    load_latest_assessment,
+    news_context_for_asset,
+)
+
+LOG = logging.getLogger("quant_okx.telegram")
+TELEGRAM_API = "https://api.telegram.org"
+MAX_TELEGRAM_TEXT = 3900
+ASSETS = ("BTC", "ETH", "SOL")
+SCORE_LINE_RE = re.compile(r"(?im)^\\s*(BTC|ETH|SOL)\\s*=\\s*(N/A|[+-]?\\d+(?:\\.\\d+)?)\\s*$")
+
+
+class TelegramBotError(RuntimeError):
+    """Raised for Telegram configuration or API failures."""
+
+
+def split_telegram_text(text: str, limit: int = MAX_TELEGRAM_TEXT) -> list[str]:
+    """Split long plain text into safe Telegram messages, preferring line breaks."""
+    if limit < 100:
+        raise ValueError("limit must be at least 100 characters.")
+    remaining = text.strip()
+    if not remaining:
+        return ["(Không có nội dung.)"]
+
+    parts: list[str] = []
+    while len(remaining) > limit:
+        cut = remaining.rfind("\n", 0, limit + 1)
+        if cut < limit // 2:
+            cut = remaining.rfind(" ", 0, limit + 1)
+        if cut < limit // 2:
+            cut = limit
+        part = remaining[:cut].strip()
+        if part:
+            parts.append(part)
+        remaining = remaining[cut:].strip()
+
+    if remaining:
+        parts.append(remaining)
+    return parts
+
+
+def parse_command(text: str) -> tuple[str | None, str]:
+    """Return a lower-case command and its remaining argument."""
+    stripped = text.strip()
+    if not stripped.startswith("/"):
+        return None, stripped
+    first, _, argument = stripped.partition(" ")
+    command = first[1:].split("@", 1)[0].lower()
+    return command, argument.strip()
+
+
+def looks_like_assessment(text: str) -> bool:
+    """Identify a pasted AI score block before attempting strict validation."""
+    found = {match.group(1).upper() for match in SCORE_LINE_RE.finditer(text)}
+    return set(ASSETS).issubset(found)
+
+
+def _format_number(value: Any, digits: int = 2, suffix: str = "") -> str:
+    if value is None:
+        return "N/A"
+    try:
+        return f"{float(value):,.{digits}f}{suffix}"
+    except (TypeError, ValueError):
+        return f"{value}{suffix}"
+
+
+def format_score_message(assessment: dict[str, Any] | None) -> str:
+    """Format the latest imported AI news assessment for Telegram."""
+    if assessment is None:
+        return (
+            "Chưa có điểm AI nào được nhập.\n\n"
+            "Gõ /news để lấy prompt, dán prompt vào ChatGPT bản web, "
+            "rồi gửi khối máy đọc kết quả trở lại đây."
+        )
+
+    lines = [
+        "🧠 AI NEWS INTELLIGENCE — BTC / ETH / SOL",
+        f"Thời điểm đánh giá: {assessment.get('as_of', 'N/A')}",
+        f"Thời điểm nhập: {assessment.get('imported_at', 'N/A')}",
+        f"Độ bao phủ: {_format_number(assessment.get('coverage_pct'), 0, '%')}",
+        f"Sự kiện chưa xác minh: {assessment.get('unverified_events', 'N/A')}",
+        f"Rủi ro nổi bật: {assessment.get('top_risk') or 'N/A'}",
+        "",
+    ]
+    for asset in ASSETS:
+        item = assessment.get("scores", {}).get(asset, {})
+        context = news_context_for_asset(assessment, asset)
+        score = item.get("score")
+        score_text = "N/A" if score is None else f"{float(score):+.1f}/100"
+        confidence = item.get("confidence")
+        confidence_text = _format_number(confidence, 0, "%")
+        lines.extend([
+            f"{asset}: {score_text}",
+            f"  Tin cậy: {confidence_text} | Trạng thái: {context.get('status', 'unknown')}",
+            f"  Chi tiết 9 nhóm: {'đủ' if item.get('factor_breakdown_complete') else 'chưa đủ'}",
+        ])
+    lines.extend([
+        "",
+        "Điểm tin tức chỉ là bối cảnh nghiên cứu; không tự đổi BUY/SELL/HOLD và không gửi lệnh.",
+    ])
+    return "\n".join(lines)
+
+
+def format_quant_report(report: dict[str, Any]) -> str:
+    """Create a compact user-facing summary from the existing CLI JSON report."""
+    assets = report.get("assets", [])
+    lines = [
+        "📊 QUANT TRADING — OKX SPOT",
+        f"Số tài sản: {len(assets)} | Dữ liệu: nến đã đóng từ OKX",
+        "",
+    ]
+    for item in assets:
+        instrument = item.get("instrument", "UNKNOWN")
+        asset = instrument.split("-", 1)[0]
+        signal = item.get("signal", {})
+        backtest = item.get("backtest", {})
+        news = item.get("news_intelligence", {})
+        action = signal.get("raw_strategy_action", "N/A")
+        close = _format_number(signal.get("close"), 4, " USDT")
+        rsi = _format_number(signal.get("rsi"), 2)
+        return_pct = _format_number(backtest.get("return_pct_marked_to_market"), 2, "%")
+        drawdown = _format_number(backtest.get("max_drawdown_pct"), 2, "%")
+        score = news.get("score")
+        score_text = "N/A" if score is None else f"{float(score):+.1f}/100"
+        lines.extend([
+            f"{asset} / {item.get('bar', 'N/A')}",
+            f"  Tín hiệu Rust: {action}",
+            f"  Giá đóng cửa: {close} | RSI14: {rsi}",
+            f"  Backtest: {return_pct} | Max drawdown: {drawdown}",
+            f"  AI news: {score_text} | {news.get('status', 'missing')}",
+            "",
+        ])
+        if item.get("error"):
+            lines.append(f"{asset}: {item['error']}")
+    lines.extend([
+        "Lưu ý: đây là tín hiệu nghiên cứu/backtest, không phải lệnh giao dịch.",
+        "Engine hiện chưa gửi lệnh thật lên OKX.",
+    ])
+    return "\n".join(lines)
+
+
+class TelegramQuantBot:
+    """Long-polling Telegram bot restricted to explicitly allowed user IDs."""
+
+    def __init__(
+        self,
+        token: str,
+        allowed_user_ids: set[int],
+        *,
+        news_store: str | Path = DEFAULT_STORE,
+        bar: str = "4H",
+        candle_limit: int = 300,
+        max_news_age_hours: float = 6.0,
+        request_timeout: float = 40.0,
+    ) -> None:
+        if not token or ":" not in token:
+            raise TelegramBotError("TELEGRAM_BOT_TOKEN không hợp lệ hoặc đang trống.")
+        if not allowed_user_ids:
+            raise TelegramBotError(
+                "Cần thiết lập TELEGRAM_ALLOWED_USER_IDS bằng Telegram user ID của bạn."
+            )
+        if bar not in {"1H", "4H", "1D"}:
+            raise TelegramBotError("TELEGRAM_BAR chỉ nhận 1H, 4H hoặc 1D.")
+        if not 1 <= candle_limit <= 300:
+            raise TelegramBotError("TELEGRAM_CANDLE_LIMIT phải từ 1 đến 300.")
+
+        self.token = token
+        self.allowed_user_ids = allowed_user_ids
+        self.news_store = Path(news_store)
+        self.bar = bar
+        self.candle_limit = candle_limit
+        self.max_news_age_hours = max_news_age_hours
+        self.client = httpx.Client(
+            timeout=httpx.Timeout(request_timeout, connect=10.0),
+            headers={"User-Agent": "quant-okx-telegram/1.0"},
+        )
+        self.base_url = f"{TELEGRAM_API}/bot{self.token}"
+
+    @classmethod
+    def from_environment(cls) -> "TelegramQuantBot":
+        token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+        raw_ids = os.getenv("TELEGRAM_ALLOWED_USER_IDS", "").strip()
+        allowed: set[int] = set()
+        if raw_ids:
+            try:
+                allowed = {int(value.strip()) for value in raw_ids.split(",") if value.strip()}
+            except ValueError as exc:
+                raise TelegramBotError(
+                    "TELEGRAM_ALLOWED_USER_IDS phải là danh sách số, phân cách bằng dấu phẩy."
+                ) from exc
+
+        return cls(
+            token=token,
+            allowed_user_ids=allowed,
+            news_store=os.getenv("NEWS_STORE_PATH", str(DEFAULT_STORE)),
+            bar=os.getenv("TELEGRAM_BAR", os.getenv("OKX_BAR", "4H")).upper(),
+            candle_limit=int(os.getenv("TELEGRAM_CANDLE_LIMIT", "300")),
+            max_news_age_hours=float(os.getenv("NEWS_MAX_AGE_HOURS", "6")),
+        )
+
+    def close(self) -> None:
+        self.client.close()
+
+    def _call(self, method: str, payload: dict[str, Any] | None = None) -> Any:
+        response = self.client.post(
+            f"{self.base_url}/{method}",
+            json=payload or {},
+        )
+        response.raise_for_status()
+        body = response.json()
+        if not body.get("ok"):
+            description = body.get("description", "Telegram API trả về lỗi không rõ.")
+            raise TelegramBotError(f"Telegram {method}: {description}")
+        return body.get("result")
+
+    def send_text(self, chat_id: int, text: str) -> None:
+        chunks = split_telegram_text(text)
+        total = len(chunks)
+        for index, chunk in enumerate(chunks, start=1):
+            prefix = f"[{index}/{total}]\n" if total > 1 else ""
+            self._call(
+                "sendMessage",
+                {
+                    "chat_id": chat_id,
+                    "text": prefix + chunk,
+                    "disable_web_page_preview": True,
+                },
+            )
+
+    def _send_help(self, chat_id: int) -> None:
+        self.send_text(
+            chat_id,
+            "🤖 QUANT TRADING TELEGRAM BOT\n\n"
+            "/report — Phân tích BTC, ETH, SOL bằng dữ liệu OKX và lõi Rust.\n"
+            "/news — Tạo prompt nghiên cứu tin tức để dán vào ChatGPT web.\n"
+            "/score — Xem điểm AI đã nhập gần nhất.\n"
+            "/status — Kiểm tra cấu hình và trạng thái dữ liệu.\n"
+            "/import — Hướng dẫn gửi khối điểm AI.\n"
+            "/help — Xem hướng dẫn này.\n\n"
+            "Sau khi ChatGPT trả kết quả, hãy gửi khối máy đọc có BTC=, ETH=, SOL= "
+            "trong cùng một tin nhắn. Bot sẽ kiểm tra và lưu lịch sử.\n\n"
+            "Bot không gửi lệnh mua/bán lên OKX.",
+        )
+
+    def _handle_command(self, chat_id: int, command: str, argument: str) -> None:
+        if command in {"start", "help"}:
+            self._send_help(chat_id)
+            return
+
+        if command in {"news", "prompt"}:
+            prompt = build_news_prompt(self.news_store)
+            self.send_text(
+                chat_id,
+                "📝 PROMPT NGHIÊN CỨU BTC / ETH / SOL\n"
+                "Sao chép toàn bộ nội dung các phần dưới đây và dán vào ChatGPT bản web có tìm kiếm Internet. "
+                "Sau khi AI trả lời, gửi riêng khối máy đọc trở lại bot.\n\n" + prompt,
+            )
+            return
+
+        if command == "score":
+            assessment, skipped = load_latest_assessment(self.news_store)
+            message = format_score_message(assessment)
+            if skipped:
+                message += f"\n\nCó {skipped} bản ghi lịch sử lỗi đã được bỏ qua."
+            self.send_text(chat_id, message)
+            return
+
+        if command == "report":
+            self._run_quant_report(chat_id)
+            return
+
+        if command == "status":
+            assessment, skipped = load_latest_assessment(self.news_store)
+            latest = assessment.get("as_of") if assessment else "chưa có"
+            self.send_text(
+                chat_id,
+                "🟢 BOT ĐANG HOẠT ĐỘNG\n"
+                f"Khung nến: {self.bar}\n"
+                f"Số nến: {self.candle_limit}\n"
+                f"Lịch sử điểm AI: {self.news_store}\n"
+                f"Đánh giá tin tức gần nhất: {latest}\n"
+                f"Bản ghi lỗi bị bỏ qua: {skipped}\n"
+                "Chế độ: OKX public data + Rust backtest + AI news nhập thủ công.",
+            )
+            return
+
+        if command == "import":
+            self.send_text(
+                chat_id,
+                "Hãy gửi một tin nhắn mới chứa khối máy đọc ở cuối báo cáo AI, gồm tối thiểu:\n"
+                "BTC=...\nETH=...\nSOL=...\n\n"
+                "Khuyến nghị gửi kèm AS_OF, CONFIDENCE_BTC/ETH/SOL, COVERAGE và 27 điểm thành phần. "
+                "Bot sẽ xác thực rồi lưu lịch sử.",
+            )
+            return
+
+        self.send_text(chat_id, "Lệnh không được hỗ trợ. Gõ /help để xem các lệnh.")
+
+    def _run_quant_report(self, chat_id: int) -> None:
+        command = [
+            sys.executable,
+            "-m",
+            "quant_okx.cli",
+            "--bar",
+            self.bar,
+            "--limit",
+            str(self.candle_limit),
+            "--news-store",
+            str(self.news_store),
+            "--news-max-age-hours",
+            str(self.max_news_age_hours),
+        ]
+        try:
+            completed = subprocess.run(
+                command,
+                check=True,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=180,
+            )
+            report = __import__("json").loads(completed.stdout)
+        except subprocess.TimeoutExpired:
+            self.send_text(chat_id, "Phân tích mất quá 180 giây. Hãy thử lại sau.")
+            return
+        except subprocess.CalledProcessError as exc:
+            detail = (exc.stderr or exc.stdout or "Không có log chi tiết.")[-2500:]
+            LOG.error("Quant CLI failed: %s", detail)
+            self.send_text(chat_id, "Không chạy được Quant Engine.\n" + detail)
+            return
+        except (ValueError, OSError) as exc:
+            LOG.exception("Could not build Quant report")
+            self.send_text(chat_id, f"Lỗi tạo báo cáo: {exc}")
+            return
+        self.send_text(chat_id, format_quant_report(report))
+
+    def handle_update(self, update: dict[str, Any]) -> None:
+        message = update.get("message")
+        if not isinstance(message, dict):
+            return
+
+        chat = message.get("chat", {})
+        sender = message.get("from", {})
+        if chat.get("type") != "private":
+            return
+        user_id = sender.get("id")
+        if not isinstance(user_id, int) or user_id not in self.allowed_user_ids:
+            LOG.warning("Ignored message from non-allowed Telegram user")
+            return
+
+        chat_id = chat.get("id")
+        if not isinstance(chat_id, int):
+            return
+        text = message.get("text")
+        if not isinstance(text, str) or not text.strip():
+            self.send_text(chat_id, "Bot hiện chỉ xử lý tin nhắn văn bản. Gõ /help.")
+            return
+
+        command, argument = parse_command(text)
+        if command:
+            self._handle_command(chat_id, command, argument)
+            return
+
+        if looks_like_assessment(text):
+            try:
+                assessment = import_ai_assessment(text, self.news_store)
+            except NewsScoreError as exc:
+                self.send_text(
+                    chat_id,
+                    "❌ Chưa nhập được điểm AI: " + str(exc) +
+                    "\n\nHãy gửi lại khối máy đọc ở cuối báo cáo.",
+                )
+                return
+            self.send_text(
+                chat_id,
+                "✅ ĐÃ NHẬP ĐIỂM AI VÀO QUANT ENGINE\n\n"
+                + format_score_message(assessment)
+                + "\n\nGõ /report để xem báo cáo định lượng mới nhất.",
+            )
+            return
+
+        self.send_text(
+            chat_id,
+            "Tôi chưa nhận ra lệnh hoặc khối điểm AI. Gõ /help để xem hướng dẫn.",
+        )
+
+    def run_forever(self) -> None:
+        # A bot token must use either webhooks or getUpdates, not both.
+        webhook_info = self._call("getWebhookInfo")
+        webhook_url = (webhook_info or {}).get("url", "")
+        if webhook_url:
+            raise TelegramBotError(
+                "Bot token đang gắn webhook. Hãy dùng token bot riêng cho Quant Trading "
+                "hoặc xóa webhook hiện tại trước khi chạy chế độ polling."
+            )
+
+        bot_info = self._call("getMe")
+        LOG.info(
+            "Telegram bot connected: @%s. Allowed user IDs: %s",
+            bot_info.get("username"),
+            sorted(self.allowed_user_ids),
+        )
+        offset: int | None = None
+        while True:
+            try:
+                payload: dict[str, Any] = {"timeout": 25, "limit": 50}
+                if offset is not None:
+                    payload["offset"] = offset
+                updates = self._call("getUpdates", payload)
+                for update in updates or []:
+                    try:
+                        self.handle_update(update)
+                    except Exception:
+                        LOG.exception("Failed to process Telegram update")
+                    finally:
+                        offset = int(update["update_id"]) + 1
+            except KeyboardInterrupt:
+                LOG.info("Telegram bot stopped by keyboard interrupt.")
+                return
+            except (httpx.HTTPError, TelegramBotError, ValueError) as exc:
+                LOG.warning("Telegram polling error: %s", exc)
+                time.sleep(5)
+
+
+def main() -> None:
+    logging.basicConfig(
+        level=os.getenv("LOG_LEVEL", "INFO").upper(),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    bot = TelegramQuantBot.from_environment()
+    try:
+        bot.run_forever()
+    finally:
+        bot.close()
+
+
+if __name__ == "__main__":
+    main()

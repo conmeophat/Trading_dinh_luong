@@ -419,6 +419,6 @@ def test_account_recommendation_formatter_shows_rust_strategy_and_reference_pric
     })
     assert "GRID" in message
     assert "90,000.0000 USDT" in message
-    assert "89500.0000" in message
+    assert "89,500.0000" in message
     assert "USDT dự trữ" in message
     assert "không phải lệnh đã đặt" in message

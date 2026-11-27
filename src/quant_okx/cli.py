@@ -204,7 +204,9 @@ def main() -> None:
                 "close": _finite_or_none(signal["close"]),
                 "rsi": _finite_or_none(signal["rsi"]),
                 "atr": _finite_or_none(signal["atr"]),
-                "note": "SELL signals are subject to the strict net-profit exit guard when a position is open.",
+                "quant_model": signal.get("quant_model", {}),
+                "note": "BUY/SELL/HOLD được chấm bởi Rust multi-factor model; SELL vẫn phải vượt qua cổng lợi nhuận ròng.",
+
             },
             "backtest": {
                 "initial_cash": result.initial_cash,

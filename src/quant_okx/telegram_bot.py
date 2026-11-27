@@ -15,6 +15,7 @@ import re
 import subprocess
 import sys
 import time
+import uuid
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -628,11 +629,11 @@ class TelegramQuantBot:
         }
 
     @staticmethod
-    def _confirm_p2p_keyboard() -> dict[str, Any]:
+    def _confirm_p2p_keyboard(flow_id: str) -> dict[str, Any]:
         return {
             "inline_keyboard": [[
-                {"text": "✅ Xác nhận đã nhận USDT", "callback_data": "p2p:confirm"},
-                {"text": "Hủy", "callback_data": "p2p:cancel"},
+                {"text": "✅ Xác nhận đã nhận USDT", "callback_data": f"p2p:confirm:{flow_id}"},
+                {"text": "Hủy", "callback_data": f"p2p:cancel:{flow_id}"},
             ]]
         }
 
@@ -647,7 +648,9 @@ class TelegramQuantBot:
         )
 
     def _start_p2p_flow(self, chat_id: int, user_id: int) -> None:
-        self.pending_flows[user_id] = {"type": "p2p", "stage": "vnd"}
+        self.pending_flows[user_id] = {
+            "type": "p2p", "stage": "vnd", "flow_id": uuid.uuid4().hex[:12]
+        }
         self.send_text(
             chat_id,
             "💸 GHI NHẬN ĐÃ NẠP USDT BẰNG P2P\n\n"
@@ -722,7 +725,7 @@ class TelegramQuantBot:
                 f"USDT tính được: {_format_number(credited, 6, ' USDT')}\n\n"
                 "Công thức: USDT = VND đã chuyển ÷ tỷ giá VND/USDT.\n"
                 "Khi xác nhận, số USDT tính được sẽ cộng vào sổ tài sản; hãy đối chiếu lại số thực nhận trên OKX.",
-                reply_markup=self._confirm_p2p_keyboard(),
+                reply_markup=self._confirm_p2p_keyboard(flow["flow_id"]),
             )
             return
 
@@ -776,10 +779,11 @@ class TelegramQuantBot:
             self._show_portfolio(chat_id)
         elif action == "portfolio:recommend":
             self._run_account_recommendations(chat_id)
-        elif action == "p2p:confirm":
+        elif action.startswith("p2p:confirm:"):
             flow = self.pending_flows.get(user_id)
-            if not flow or flow.get("type") != "p2p" or flow.get("stage") != "confirm":
-                self.send_text(chat_id, "Phiên nhập P2P đã hết hạn. Mở lại /portfolio để bắt đầu.")
+            flow_id = action.rsplit(":", 1)[-1]
+            if not flow or flow.get("type") != "p2p" or flow.get("stage") != "confirm" or flow.get("flow_id") != flow_id:
+                self.send_text(chat_id, "Nút xác nhận P2P đã hết hạn hoặc không còn khớp phiên nhập liệu.")
                 return
             try:
                 deposit = self.portfolio_store.add_p2p_deposit(
@@ -799,9 +803,14 @@ class TelegramQuantBot:
                 + format_portfolio_summary(self.portfolio_store.summary()),
                 reply_markup=self._portfolio_keyboard(),
             )
-        elif action == "p2p:cancel":
-            self.pending_flows.pop(user_id, None)
-            self.send_text(chat_id, "Đã hủy giao dịch P2P. Không thay đổi số dư.")
+        elif action.startswith("p2p:cancel:"):
+            flow = self.pending_flows.get(user_id)
+            flow_id = action.rsplit(":", 1)[-1]
+            if flow and flow.get("type") == "p2p" and flow.get("flow_id") == flow_id:
+                self.pending_flows.pop(user_id, None)
+                self.send_text(chat_id, "Đã hủy giao dịch P2P. Không thay đổi số dư.")
+            else:
+                self.send_text(chat_id, "Nút hủy P2P đã hết hạn.")
         else:
             self.send_text(chat_id, "Nút không còn hiệu lực. Mở lại /portfolio.")
 
@@ -840,7 +849,9 @@ class TelegramQuantBot:
             "Bot không gửi lệnh mua/bán lên OKX.",
         )
 
-    def _handle_command(self, chat_id: int, command: str, argument: str) -> None:
+    def _handle_command(
+        self, chat_id: int, command: str, argument: str, *, user_id: int | None = None
+    ) -> None:
         if command in {"start", "help"}:
             self._send_help(chat_id)
             return
@@ -850,20 +861,21 @@ class TelegramQuantBot:
             return
 
         if command == "p2p":
-            self._start_p2p_flow(chat_id, self._active_user_id)
+            if user_id is None:
+                self.send_text(chat_id, "Không xác định được người dùng Telegram.")
+            else:
+                self._start_p2p_flow(chat_id, user_id)
             return
 
         if command == "editbalances":
-            self._start_balance_edit(chat_id, self._active_user_id)
+            if user_id is None:
+                self.send_text(chat_id, "Không xác định được người dùng Telegram.")
+            else:
+                self._start_balance_edit(chat_id, user_id)
             return
 
         if command == "recommend":
             self._run_account_recommendations(chat_id)
-            return
-
-        if command == "cancel":
-            self.pending_flows.pop(self._active_user_id, None)
-            self.send_text(chat_id, "Đã hủy thao tác đang nhập.")
             return
 
         if command in {"news", "prompt"}:
@@ -1068,8 +1080,7 @@ class TelegramQuantBot:
             return
 
         if command:
-            self._active_user_id = user_id
-            self._handle_command(chat_id, command, argument)
+            self._handle_command(chat_id, command, argument, user_id=user_id)
             return
 
         if looks_like_assessment(text):

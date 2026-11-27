@@ -863,3 +863,19 @@ python -m quant_okx.telegram_bot
 ```
 
 Mục tiêu +1,5% ngày, chuỗi tăng dần và tuần >20% là tham vọng đặt ra cho scorecard, không phải khả năng sinh lời được bảo đảm. Không được tối ưu tham số bằng cách xem trước dữ liệu tương lai; cần walk-forward, phí thực tế, spread, slippage và tập mẫu ngoài giai đoạn huấn luyện trước khi tin các chỉ số này.
+
+
+### 9. Bộ lọc xác suất scalp 1 ngày sau phí
+
+Báo cáo forecast có thêm `scalp_gate`, tách biệt với xác suất giá tăng thông thường. Bộ lọc lấy kết quả mô phỏng 1 ngày và giả định phí hai chiều theo `OKX_FEE_RATE`:
+- `probability_net_gain_at_least_1_5pct_after_fees`: tần suất mô phỏng có PNL cuối horizon đạt ít nhất +1,5% sau phí vào/ra.
+- `expected_net_return_after_entry_and_exit_fees_pct`: PNL kỳ vọng mô phỏng sau phí hai chiều.
+- Cấu hình lọc mặc định: xác suất đạt mục tiêu >=70% và PNL ròng kỳ vọng >=+1,5%.
+- Nếu Rust báo regime `bear_trend`, `high_volatility`, risk gate bị chặn, hoặc Rust không đọc được regime/risk gate, scalp screen trả trạng thái BLOCKED.
+- Sideway có thể được gắn nhãn `SIDEWAYS_GRID_SCALP_RESEARCH_CANDIDATE`; nhãn này chỉ là ứng viên nghiên cứu Grid/scalp, không phải lệnh mua.
+
+Giới hạn quan trọng: xác suất này là xác suất giá cuối horizon sau phí, **không phải** xác suất giá chạm take-profit +1,5% trước khi chạm stop-loss trong ngày. Nó không mô phỏng đầy đủ đường đi trong ngày, order book, spread, slippage, tick/lot rounding hay thời gian khớp. Tần suất mô phỏng chưa được hiệu chuẩn ngoài mẫu; ngưỡng 70% là bộ lọc thử nghiệm, không phải ngưỡng đã chứng minh sinh lời.
+
+### 10. Phạm vi mục tiêu tuần
+
+Mục tiêu tuần >20% trong backtest hiện là scorecard mark-to-market **theo từng tài sản / từng báo cáo backtest**, chưa phải một chỉ số PNL hợp nhất toàn tài khoản BTC+ETH+SOL sau nạp/rút, phí chuyển đổi và thay đổi vốn. Không suy diễn rằng đạt mục tiêu trên một tài sản đồng nghĩa tài khoản tổng đạt 20%.

@@ -19,7 +19,8 @@ from typing import Any
 
 import httpx
 
-from .dca import calculate_dca_plan
+from .dca import calculate_dca_plan, normalize_instrument
+from .portfolio_brain import calculate_portfolio_brain
 from .news_intelligence import (
     DEFAULT_STORE,
     NewsScoreError,
@@ -102,6 +103,106 @@ def parse_dca_arguments(argument: str) -> tuple[str, float, float, float]:
     if not all(value > 0 and value < float("inf") for value in (average_entry, quantity, budget)):
         raise ValueError("Giá vốn, số lượng và ngân sách phải là số dương hữu hạn.")
     return instrument, average_entry, quantity, budget
+
+
+
+def parse_brain_arguments(argument: str) -> tuple[str, float, float | None, float | None, float]:
+    """Parse /brain ASSET CASH [AVERAGE_ENTRY CURRENT_QUANTITY DCA_BUDGET]."""
+    parts = argument.split()
+    if len(parts) not in {2, 5}:
+        raise ValueError(
+            "Cú pháp: /brain BTC TIỀN_MẶT_USDT [GIÁ_VỐN_BQ SỐ_LƯỢNG NGÂN_SÁCH_DCA]\n"
+            "Ví dụ chỉ Grid/Darvas/Quant: /brain BTC 500\n"
+            "Ví dụ có cả DCA: /brain BTC 500 95000 0.002 150"
+        )
+    instrument = normalize_instrument(parts[0])
+    try:
+        cash = float(parts[1])
+        if len(parts) == 5:
+            average_entry, quantity, dca_budget = (float(value) for value in parts[2:])
+        else:
+            average_entry, quantity, dca_budget = None, None, 0.0
+    except ValueError as exc:
+        raise ValueError("Các tham số vốn, giá vốn, số lượng và ngân sách phải là số.") from exc
+    values = [cash, dca_budget]
+    if average_entry is not None and quantity is not None:
+        values.extend([average_entry, quantity])
+    if not all(math.isfinite(value) for value in values) or cash <= 0 or dca_budget < 0:
+        raise ValueError("Tiền mặt phải dương; ngân sách DCA không âm; tất cả số phải hữu hạn.")
+    if average_entry is not None and (average_entry <= 0 or quantity <= 0 or dca_budget <= 0):
+        raise ValueError("Khi dùng DCA, giá vốn, số lượng và ngân sách DCA phải lớn hơn 0.")
+    return instrument, cash, average_entry, quantity, dca_budget
+
+
+def format_portfolio_brain_message(plan: dict[str, Any]) -> str:
+    """Render the integrated Grid/Darvas/DCA/Quant research plan."""
+    asset = plan.get("instrument", "UNKNOWN").split("-", 1)[0]
+    quant = plan.get("quant", {})
+    darvas = plan.get("darvas", {})
+    grid = plan.get("grid", {})
+    capital = plan.get("capital", {})
+    lines = [
+        f"🧠 HYBRID STRATEGY BRAIN — {asset}",
+        f"Khung: {plan.get('bar', 'N/A')} | Nến cuối UTC: {plan.get('last_candle_utc', 'N/A')}",
+        f"Giá tham chiếu: {_format_number(plan.get('current_price'), 4, ' USDT')}",
+        f"Chiến lược ưu tiên: {plan.get('selected_strategy', 'N/A')}",
+        f"Cổng tổng: {plan.get('overall_gate', 'N/A')}",
+        plan.get("decision_reason", ""),
+        "",
+        "QUANT",
+        f"  Điểm: {_format_number(quant.get('composite_score'), 1)}/100"
+        f" | Đồng thuận/độ phủ: {_format_number(quant.get('confidence_pct'), 0, '%')}",
+        f"  Regime: {quant.get('regime', 'N/A')} | Risk gate: {quant.get('risk_gate', 'N/A')}",
+        "",
+        "DARVAS",
+        f"  Trạng thái: {darvas.get('status', 'N/A')}",
+        f"  Hộp giá: {_format_number(darvas.get('box_low'), 4)} — {_format_number(darvas.get('box_high'), 4)}",
+        f"  Giá kích hoạt: {_format_number(darvas.get('trigger_price'), 4)}"
+        f" | Vô hiệu: {_format_number(darvas.get('invalidation_price'), 4)}"
+        f" | Mục tiêu đo lường: {_format_number(darvas.get('measured_target_price'), 4)}",
+        f"  {darvas.get('reason', '')}",
+        "",
+        "GRID",
+        f"  Trạng thái: {grid.get('status', 'N/A')} | Ngân sách: {_format_number(grid.get('grid_budget_usdt'), 2, ' USDT')}",
+        f"  Khoảng cách: {_format_number(grid.get('spacing_usdt'), 4, ' USDT')}",
+    ]
+    for rung in grid.get("buy_rungs", []):
+        lines.append(
+            f"  Rung {rung['level']}: mua {rung['buy_price']:,.4f} → "
+            f"mục tiêu {rung['take_profit_price']:,.4f} USDT"
+            f" | vốn {_format_number(rung.get('allocation_usdt'), 2, ' USDT')}"
+            f" | edge sau phí {_format_number(rung.get('estimated_net_edge_after_fees_pct'), 2, '%')}"
+        )
+    lines.extend(["", "DCA"])
+    dca = plan.get("dca")
+    if dca:
+        lines.append(
+            f"  Cổng: {dca.get('execution_gate', 'N/A')} | "
+            f"{dca.get('number_of_levels', 0)} tầng | "
+            f"ngân sách kế hoạch {_format_number(dca.get('planned_budget_usdt'), 2, ' USDT')}"
+        )
+        for level in dca.get("levels", []):
+            lines.append(
+                f"  Tầng {level['level']}: {_format_number(level['price'], 4, ' USDT')}"
+                f" | vốn {_format_number(level.get('allocation_usdt'), 2, ' USDT')}"
+                f" | giá vốn giả định {_format_number(level.get('projected_average_price_including_new_fees'), 4, ' USDT')}"
+            )
+        lines.append(f"  {dca.get('execution_gate_reason', '')}")
+    else:
+        lines.append("  Chưa cấu hình vị thế hiện tại hoặc ngân sách DCA; chỉ có các lớp Grid/Darvas/Quant.")
+    lines.extend([
+        "",
+        "QUẢN LÝ VỐN",
+        f"  Tiền mặt khai báo: {_format_number(capital.get('available_cash_usdt'), 2, ' USDT')}",
+        f"  Trần triển khai: {_format_number(capital.get('deployment_cap_usdt'), 2, ' USDT')}"
+        f" ({_format_number(capital.get('max_deploy_pct'), 0, '%')})",
+        f"  Đã earmark: {_format_number(capital.get('earmarked_budget_usdt'), 2, ' USDT')}"
+        f" | Dự trữ chưa phân bổ: {_format_number(capital.get('unallocated_reserve_usdt'), 2, ' USDT')}",
+        "",
+        "Kế hoạch chỉ là nghiên cứu, không phải lệnh đã đặt. Bot không gửi lệnh OKX.",
+        "Kiểm tra lại phí, spread, slippage, tickSz/lotSz/minSz và tồn kho trước khi giao dịch.",
+    ])
+    return "\n".join(line for line in lines if line is not None)
 
 
 def format_dca_plan_message(plan: dict[str, Any]) -> str:
@@ -236,7 +337,15 @@ def format_quant_report(report: dict[str, Any]) -> str:
             f"  Backtest: {return_pct} | Max drawdown: {drawdown}",
             f"  Sharpe (năm hóa): {sharpe} | Sortino (năm hóa): {sortino}",
             f"  AI news: {score_text} | {news.get('status', 'missing')}",
-            "",
+        ])
+        brain = item.get("portfolio_brain") or {}
+        if brain:
+            lines.extend([
+                f"  Hybrid brain: {brain.get('selected_strategy', 'N/A')} | gate: {brain.get('overall_gate', 'N/A')}",
+                f"  Grid: {brain.get('grid', {}).get('status', 'N/A')} | Darvas: {brain.get('darvas', {}).get('status', 'N/A')}",
+                f"  Reserve: {_format_number(brain.get('capital', {}).get('unallocated_reserve_usdt'), 2, ' USDT')}",
+            ])
+        lines.append("")
         ])
         if item.get("error"):
             lines.append(f"{asset}: {item['error']}")
@@ -337,6 +446,7 @@ class TelegramQuantBot:
             "🤖 QUANT TRADING TELEGRAM BOT\n\n"
             "/report — Phân tích BTC, ETH, SOL bằng dữ liệu OKX và lõi Rust.\n"
             "/dca BTC AVG_ENTRY QTY BUDGET — Tính các tầng mua trung bình giá xuống.\n"
+            "/brain BTC CASH [AVG_ENTRY QTY DCA_BUDGET] — Điều phối Grid + Darvas + DCA + Quant trong Rust.\n"
             "/news — Tạo prompt nghiên cứu tin tức để dán vào ChatGPT web.\n"
             "/score — Xem điểm AI đã nhập gần nhất.\n"
             "/status — Kiểm tra cấu hình và trạng thái dữ liệu.\n"
@@ -377,6 +487,10 @@ class TelegramQuantBot:
         
         if command == "dca":
             self._run_dca_plan(chat_id, argument)
+            return
+
+        if command == "brain":
+            self._run_brain_plan(chat_id, argument)
             return
 
         if command == "status":
@@ -425,6 +539,28 @@ class TelegramQuantBot:
             self.send_text(chat_id, "Có lỗi khi tính kế hoạch DCA. Hãy kiểm tra log của bot.")
             return
         self.send_text(chat_id, format_dca_plan_message(plan))
+
+
+    def _run_brain_plan(self, chat_id: int, argument: str) -> None:
+        try:
+            instrument, cash, average_entry, quantity, dca_budget = parse_brain_arguments(argument)
+            plan = calculate_portfolio_brain(
+                instrument,
+                cash,
+                bar=self.bar,
+                candle_limit=self.candle_limit,
+                average_entry_price=average_entry,
+                current_quantity=quantity,
+                dca_budget_usdt=dca_budget,
+            )
+        except (ValueError, RuntimeError) as exc:
+            self.send_text(chat_id, "Không tạo được kế hoạch Hybrid Brain:\n" + str(exc))
+            return
+        except Exception:
+            LOG.exception("Could not create hybrid portfolio plan")
+            self.send_text(chat_id, "Có lỗi khi tính Hybrid Brain. Hãy kiểm tra log của bot.")
+            return
+        self.send_text(chat_id, format_portfolio_brain_message(plan))
 
     def _run_quant_report(self, chat_id: int) -> None:
         command = [

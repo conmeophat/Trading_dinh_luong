@@ -1025,7 +1025,7 @@ fn plan_dca(candles: Vec<Candle>, config: DcaConfig) -> Result<DcaPlanOutput, St
         });
 
         let (candidate, source) = if let Some(level) = support {
-            (*level, "recent_swing_low".to_string())
+            (**level, "recent_swing_low".to_string())
         } else {
             (fallback, "ATR_volatility_ladder".to_string())
         };
@@ -1281,4 +1281,68 @@ mod tests {
         assert!(result[1].is_none());
         assert!(result[2].is_some());
     }
+
+    fn synthetic_dca_candles(volatility: f64) -> Vec<Candle> {
+        (0..160)
+            .map(|i| {
+                let close = 200.0 - (i as f64) * 0.12 + ((i as f64) * 0.37).sin() * 0.7;
+                Candle {
+                    timestamp: format!("2026-01-{:02}T00:00:00Z", (i % 28) + 1),
+                    open: close.to_string(),
+                    high: (close * (1.0 + volatility)).to_string(),
+                    low: (close * (1.0 - volatility)).to_string(),
+                    close: close.to_string(),
+                    volume: Some("1000".to_string()),
+                }
+            })
+            .collect()
+    }
+
+    fn test_dca_config() -> DcaConfig {
+        DcaConfig {
+            average_entry_price: "200".to_string(),
+            current_quantity: "1".to_string(),
+            budget_usdt: "200".to_string(),
+            fee_rate: "0.001".to_string(),
+            min_order_usdt: "10".to_string(),
+            max_levels: 12,
+        }
+    }
+
+    #[test]
+    fn dca_levels_are_below_market_and_reduce_projected_average_cost() {
+        let plan = plan_dca(synthetic_dca_candles(0.006), test_dca_config()).unwrap();
+        assert!(plan.number_of_levels >= 1);
+        assert!(plan.number_of_levels <= 12);
+        assert!(plan.projected_average_price_after_all_levels < plan.average_entry_price);
+        assert!(plan.planned_budget_usdt <= plan.budget_usdt + 0.0001);
+        assert_eq!(plan.levels.len(), plan.number_of_levels);
+
+        let mut previous = plan.current_market_price.min(plan.average_entry_price * 0.995);
+        for level in &plan.levels {
+            assert!(level.price < previous);
+            assert!(level.price < plan.average_entry_price);
+            assert!(level.allocation_usdt >= 10.0 - 0.0001);
+            assert!(level.estimated_quantity > 0.0);
+            previous = level.price;
+        }
+    }
+
+    #[test]
+    fn dca_level_count_and_spacing_adapt_to_market_volatility() {
+        let calm = plan_dca(synthetic_dca_candles(0.004), test_dca_config()).unwrap();
+        let volatile = plan_dca(synthetic_dca_candles(0.025), test_dca_config()).unwrap();
+
+        assert!(volatile.dynamic_spacing_pct > calm.dynamic_spacing_pct);
+        assert!(volatile.number_of_levels <= calm.number_of_levels);
+        assert!(volatile.max_planned_depth_pct >= 4.0);
+    }
+
+    #[test]
+    fn dca_rejects_budget_below_minimum_order() {
+        let mut config = test_dca_config();
+        config.budget_usdt = "5".to_string();
+        assert!(plan_dca(synthetic_dca_candles(0.006), config).is_err());
+    }
+
 }

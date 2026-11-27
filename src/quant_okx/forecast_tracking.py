@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -14,8 +15,8 @@ from typing import Any
 
 import pandas as pd
 
-DEFAULT_PREDICTIONS_STORE = Path("data/forecast_predictions.jsonl")
-DEFAULT_OUTCOMES_STORE = Path("data/forecast_outcomes.jsonl")
+DEFAULT_PREDICTIONS_STORE = Path(os.getenv("FORECAST_PREDICTIONS_STORE_PATH", "data/forecast_predictions.jsonl"))
+DEFAULT_OUTCOMES_STORE = Path(os.getenv("FORECAST_OUTCOMES_STORE_PATH", "data/forecast_outcomes.jsonl"))
 ALLOWED_ASSETS = {"BTC", "ETH", "SOL"}
 ALLOWED_BARS = {"1H", "4H", "1D"}
 

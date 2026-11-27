@@ -236,6 +236,10 @@ def format_account_recommendations(report: dict[str, Any]) -> str:
         if item.get("allocation_usdt", 0) > 0:
             lines.extend([
                 f"  Vốn dự kiến: {_format_number(item.get('allocation_usdt'), 2, ' USDT')}",
+                *(
+                    [f"  Vốn quy đổi theo giá vốn USDT P2P: {_format_number(item.get('allocation_cost_estimate_vnd'), 0, ' VND')}"]
+                    if item.get("allocation_cost_estimate_vnd") is not None else []
+                ),
                 f"  Giá tham chiếu: {_format_number(item.get('entry_reference_price'), 4, ' USDT')}",
                 f"  Lượng mua ước tính: {_format_number(item.get('estimated_quantity_before_exchange_rounding'), 8, ' ' + asset)}",
                 f"  Cổng: {item.get('risk_gate', 'N/A')}",

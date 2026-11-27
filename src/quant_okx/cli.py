@@ -29,7 +29,9 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def _finite_or_none(value: float) -> float | None:
+def _finite_or_none(value: float | None) -> float | None:
+    if value is None:
+        return None
     return float(value) if math.isfinite(float(value)) else None
 
 

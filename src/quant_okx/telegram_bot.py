@@ -217,6 +217,10 @@ def format_quant_report(report: dict[str, Any]) -> str:
         action = signal.get("raw_strategy_action", "N/A")
         close = _format_number(signal.get("close"), 4, " USDT")
         rsi = _format_number(signal.get("rsi"), 2)
+        model = signal.get("quant_model", {})
+        model_score = _format_number(model.get("composite_score"), 1)
+        confidence = _format_number(model.get("confidence_pct"), 0, "%")
+        regime = model.get("regime", "N/A")
         return_pct = _format_number(backtest.get("return_pct_marked_to_market"), 2, "%")
         drawdown = _format_number(backtest.get("max_drawdown_pct"), 2, "%")
         score = news.get("score")
@@ -224,6 +228,8 @@ def format_quant_report(report: dict[str, Any]) -> str:
         lines.extend([
             f"{asset} / {item.get('bar', 'N/A')}",
             f"  Tín hiệu Rust: {action}",
+            f"  Điểm mô hình: {model_score}/100 | Tin cậy: {confidence}",
+            f"  Regime: {regime}",
             f"  Giá đóng cửa: {close} | RSI14: {rsi}",
             f"  Backtest: {return_pct} | Max drawdown: {drawdown}",
             f"  AI news: {score_text} | {news.get('status', 'missing')}",

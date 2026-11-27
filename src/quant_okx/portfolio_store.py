@@ -55,6 +55,7 @@ def _empty_state() -> dict[str, Any]:
         },
         "p2p_deposits": [],
         "balance_adjustments": [],
+        "cost_basis": {"usdt_average_cost_vnd_per_usdt": "0"},
     }
 
 
@@ -130,6 +131,15 @@ class PortfolioStore:
         state = self.get_state()
         previous_usdt = _decimal(state["balances"].get("USDT", "0"), "Số dư USDT")
         state["balances"]["USDT"] = _number(previous_usdt + usdt_received)
+        previous_average_rate = _decimal(
+            state.get("cost_basis", {}).get("usdt_average_cost_vnd_per_usdt", "0"),
+            "USDT average VND cost",
+        )
+        total_historical_cost = previous_usdt * previous_average_rate + vnd
+        state.setdefault("cost_basis", {})
+        state["cost_basis"]["usdt_average_cost_vnd_per_usdt"] = _number(
+            total_historical_cost / (previous_usdt + usdt_received)
+        )
         deposit = {
             "recorded_at": _utc_now(),
             "vnd_paid": _number(vnd),
@@ -203,6 +213,9 @@ class PortfolioStore:
             "latest_p2p_deposit": (
                 state.get("p2p_deposits", [])[-1]
                 if state.get("p2p_deposits") else None
+            ),
+            "usdt_average_cost_vnd_per_usdt": state.get("cost_basis", {}).get(
+                "usdt_average_cost_vnd_per_usdt", "0"
             ),
             "source": "manual_ledger_not_live_exchange_sync",
         }

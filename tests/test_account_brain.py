@@ -37,7 +37,7 @@ def test_account_brain_compares_all_three_assets_and_uses_one_shared_cash_limit(
         def __init__(self, base_url):
             self.base_url = base_url
 
-        def get_candles(self, instrument, bar, limit, *, closed_only):
+        def get_history_candles(self, instrument, bar, *, limit=None, closed_only=True):
             assert closed_only is True
             assert bar == "4H"
             return _sample_candles()

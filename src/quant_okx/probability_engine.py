@@ -88,15 +88,21 @@ def _sample_model_terminal_returns(
 def _distribution_summary(
     log_returns: np.ndarray,
     current_price: float,
+    fee_rate: float = 0.001,
 ) -> dict[str, Any]:
-    price = current_price * np.exp(np.clip(log_returns, -20.0, 20.0))
-    simple_returns = np.expm1(np.clip(log_returns, -20.0, 20.0)) * 100.0
+    if not math.isfinite(fee_rate) or not 0 <= fee_rate < 0.1:
+        raise ValueError("fee_rate phải nằm trong [0, 0.1).")
+    clipped_log_returns = np.clip(log_returns, -20.0, 20.0)
+    price = current_price * np.exp(clipped_log_returns)
+    simple_returns = np.expm1(clipped_log_returns) * 100.0
+    round_trip_fee_log = math.log1p(-fee_rate) - math.log1p(fee_rate)
+    net_returns = np.expm1(np.clip(clipped_log_returns + round_trip_fee_log, -20.0, 20.0)) * 100.0
     quantiles = np.quantile(price, [0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95])
     sample_count = max(1, int(simple_returns.size))
     raw_up = float(np.mean(simple_returns > 0.0))
     smoothed_up = (float(np.count_nonzero(simple_returns > 0.0)) + 0.5) / (sample_count + 1.0)
 
-    def smoothed_event_probability(condition: np.ndarray) -> float:
+    def smoothed_event_probability(condition: np.ndarray)
         return (float(np.count_nonzero(condition)) + 0.5) / (sample_count + 1.0)
 
     return {
@@ -110,6 +116,21 @@ def _distribution_summary(
         "probability_loss_at_least_10pct": round(smoothed_event_probability(simple_returns <= -10.0), 6),
         "expected_return_pct": round(float(np.mean(simple_returns)), 4),
         "median_return_pct": round(float(np.median(simple_returns)), 4),
+        "round_trip_fee_rate_assumption": round(fee_rate, 6),
+        "expected_net_return_after_entry_and_exit_fees_pct": round(float(np.mean(net_returns)), 4),
+        "median_net_return_after_entry_and_exit_fees_pct": round(float(np.median(net_returns)), 4),
+        "probability_net_return_positive_after_fees": round(
+            smoothed_event_probability(net_returns > 0.0), 6
+        ),
+        "probability_net_gain_at_least_1_5pct_after_fees": round(
+            smoothed_event_probability(net_returns >= 1.5), 6
+        ),
+        "probability_net_gain_at_least_2pct_after_fees": round(
+            smoothed_event_probability(net_returns >= 2.0), 6
+        ),
+        "probability_net_loss_after_fees": round(
+            smoothed_event_probability(net_returns < 0.0), 6
+        ),
         "price_quantiles_usdt": {
             key: round(float(value), 6)
             for key, value in zip(
@@ -233,6 +254,9 @@ def forecast_from_candles(
     *,
     simulations: int = 6000,
     seed: int = 20261127,
+    fee_rate: float = 0.001,
+    scalp_min_probability: float = 0.70,
+    scalp_min_expected_net_return_pct: float = 1.5,
 ) -> dict[str, Any]:
     """Run an uncalibrated, three-model Monte Carlo scenario ensemble."""
     pair = instrument.upper()
@@ -243,6 +267,12 @@ def forecast_from_candles(
         raise ValueError("Khung nến chỉ nhận 1H, 4H hoặc 1D.")
     if not 1000 <= simulations <= 50000:
         raise ValueError("simulations phải nằm trong khoảng 1.000 đến 50.000.")
+    if not math.isfinite(fee_rate) or not 0 <= fee_rate < 0.1:
+        raise ValueError("fee_rate phải nằm trong [0, 0.1).")
+    if not 0.5 <= scalp_min_probability < 1.0:
+        raise ValueError("scalp_min_probability phải nằm trong [0.5, 1).")
+    if not math.isfinite(scalp_min_expected_net_return_pct):
+        raise ValueError("scalp_min_expected_net_return_pct phải hữu hạn.")
     required = {"close", "high", "low"}
     missing = required - set(candles.columns)
     if missing:
@@ -286,9 +316,9 @@ def forecast_from_candles(
         horizon_results[f"{days}d"] = {
             "horizon_days": days,
             "horizon_bars": horizon_bars,
-            "ensemble": _distribution_summary(ensemble, current_price),
+            "ensemble": _distribution_summary(ensemble, current_price, fee_rate),
             "models": {
-                model: _distribution_summary(draws, current_price)
+                model: _distribution_summary(draws, current_price, fee_rate)
                 for model, draws in model_draws.items()
             },
             "ensemble_weights": MODEL_WEIGHTS,
@@ -309,10 +339,52 @@ def forecast_from_candles(
                 "regime": quant.get("regime"),
                 "internal_confidence_pct": quant.get("confidence_pct"),
                 "risk_gate": quant.get("risk_gate"),
+                "regime_policy": quant.get("regime_policy"),
                 "role": "independent_technical_context_not_probability",
             }
         except Exception as exc:
             rust_context = {"engine": "rust", "error": str(exc)}
+
+    one_day = horizon_results["1d"]["ensemble"]
+    one_day_net_probability = float(one_day["probability_net_gain_at_least_1_5pct_after_fees"])
+    one_day_expected_net_return = float(one_day["expected_net_return_after_entry_and_exit_fees_pct"])
+    rust_regime = (rust_context or {}).get("regime")
+    rust_risk_gate = (rust_context or {}).get("risk_gate")
+    if rust_risk_gate in {
+        "BLOCK_NEW_ENTRY_HIGH_VOLATILITY",
+        "BLOCK_NEW_ENTRY_DOWNTREND",
+        "INSUFFICIENT_MODEL_COVERAGE",
+    } or rust_regime in {"high_volatility", "bear_trend"}:
+        scalp_status = "BLOCKED_BY_MARKET_RISK_GATE"
+    elif (
+        one_day_net_probability >= scalp_min_probability
+        and one_day_expected_net_return >= scalp_min_expected_net_return_pct
+    ):
+        scalp_status = (
+            "SIDEWAYS_GRID_SCALP_RESEARCH_CANDIDATE"
+            if rust_regime == "range_or_transition"
+            else "SCALP_RESEARCH_CANDIDATE"
+        )
+    else:
+        scalp_status = "WAIT_PROBABILITY_OR_EXPECTED_NET_PNL_TOO_LOW"
+
+    scalp_gate = {
+        "horizon": "1d",
+        "target_net_return_after_fees_pct": 1.5,
+        "probability_net_return_at_least_target": one_day_net_probability,
+        "minimum_probability_screen": scalp_min_probability,
+        "expected_net_return_after_fees_pct": one_day_expected_net_return,
+        "minimum_expected_net_return_screen_pct": scalp_min_expected_net_return_pct,
+        "round_trip_fee_rate_assumption": fee_rate,
+        "rust_regime": rust_regime,
+        "rust_risk_gate": rust_risk_gate,
+        "status": scalp_status,
+        "role": "research_screen_only_not_an_order_or_calibrated_probability",
+        "warning": (
+            "P(net return >=1.5%) là tần suất mô phỏng cuối kỳ sau phí giả định, "
+            "chưa hiệu chuẩn ngoài mẫu và không dự đoán đường giá chạm TP trước khi giảm."
+        ),
+    }
 
     last_candle_open = pd.Timestamp(candles.iloc[-1]["timestamp"])
     bar_duration = {"1H": pd.Timedelta(hours=1), "4H": pd.Timedelta(hours=4), "1D": pd.Timedelta(days=1)}[timeframe]
@@ -337,6 +409,7 @@ def forecast_from_candles(
         "models": MODEL_WEIGHTS,
         "block_length_bars": block_length,
         "horizons": horizon_results,
+        "scalp_gate": scalp_gate,
         "quant_factors": snapshot,
         "rust_quant_context": rust_context,
         "wyckoff_context": classify_wyckoff_context(candles),
@@ -384,7 +457,8 @@ def forecast_asset(
     if len(candles) < 100:
         raise RuntimeError(f"{pair}: chỉ có {len(candles)} nến đã đóng; cần ít nhất 100.")
     result = forecast_from_candles(
-        candles, pair, effective_bar, simulations=simulations
+        candles, pair, effective_bar, simulations=simulations,
+        fee_rate=settings.fee_rate,
     )
     try:
         result["tracking_records_added"] = record_engine_forecast(result)
@@ -466,7 +540,11 @@ def format_probability_forecast(report: dict[str, Any]) -> str:
             )
         rust = item.get("rust_quant_context") or {}
         wyckoff = item.get("wyckoff_context") or {}
+        scalp = item.get("scalp_gate") or {}
         lines.extend([
+            f"  Scalp 1 ngày: {scalp.get('status', 'N/A')}",
+            f"    P(PNL ròng >= +1,5% sau phí): {float(scalp.get('probability_net_return_at_least_target', 0))*100:.1f}%"
+            f" | E[PNL ròng]: {_format_number(scalp.get('expected_net_return_after_fees_pct'), 2, '%')}",
             f"  Rust Quant: {rust.get('action', 'N/A')} | điểm {rust.get('score', 'N/A')}"
             f" | regime {rust.get('regime', 'N/A')}",
             f"  Wyckoff heuristic: {wyckoff.get('label', 'N/A')}"

@@ -1674,7 +1674,7 @@ struct DarvasOutput {
     reason: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct GridRungOutput {
     level: usize,
     buy_price: f64,
@@ -2094,6 +2094,329 @@ fn portfolio_brain_json(candles_json: &str, config_json: &str) -> PyResult<Strin
         .map_err(|err| PyValueError::new_err(format!("Cannot serialize portfolio brain: {err}")))
 }
 
+
+#[derive(Debug, Clone, Deserialize)]
+struct AccountAssetCandidate {
+    instrument: String,
+    current_price: f64,
+    quant_score: f64,
+    confidence_pct: f64,
+    regime: String,
+    action: String,
+    selected_strategy: String,
+    overall_gate: String,
+    darvas_status: String,
+    darvas_trigger_price: Option<f64>,
+    grid_status: String,
+    grid_buy_levels: Vec<GridRungOutput>,
+    average_entry_price: f64,
+    current_quantity: f64,
+    dca_execution_gate: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct AccountAllocationConfig {
+    usdt_balance: String,
+    fee_rate: String,
+    max_deploy_pct: String,
+    max_asset_pct: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct AccountGridLevelOutput {
+    level: usize,
+    buy_price: f64,
+    take_profit_price: f64,
+    allocation_usdt: f64,
+    estimated_quantity: f64,
+    estimated_net_edge_after_fees_pct: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct AccountAssetRecommendation {
+    instrument: String,
+    strategy: String,
+    status: String,
+    risk_gate: String,
+    quant_score: f64,
+    confidence_pct: f64,
+    regime: String,
+    current_price: f64,
+    allocation_usdt: f64,
+    allocation_pct_of_usdt: f64,
+    entry_reference_price: Option<f64>,
+    estimated_quantity_before_exchange_rounding: f64,
+    grid_levels: Vec<AccountGridLevelOutput>,
+    dca_budget_usdt: f64,
+    dca_gate: Option<String>,
+    reason: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct AccountAllocationOutput {
+    engine: String,
+    engine_version: String,
+    allocation_model_version: String,
+    available_usdt: f64,
+    deployment_cap_usdt: f64,
+    primary_strategy_budget_cap_usdt: f64,
+    dca_reserve_budget_cap_usdt: f64,
+    primary_strategy_allocated_usdt: f64,
+    dca_budget_allocated_usdt: f64,
+    total_allocated_usdt: f64,
+    unallocated_usdt_reserve: f64,
+    recommendations: Vec<AccountAssetRecommendation>,
+    notes: Vec<String>,
+}
+
+fn allocate_account(
+    candidates: Vec<AccountAssetCandidate>,
+    config: AccountAllocationConfig,
+) -> Result<AccountAllocationOutput, String> {
+    let cash = dec(&config.usdt_balance, "usdt_balance")?;
+    let fee = dec(&config.fee_rate, "fee_rate")?;
+    let deploy_pct = dec(&config.max_deploy_pct, "max_deploy_pct")?;
+    let asset_pct = dec(&config.max_asset_pct, "max_asset_pct")?;
+
+    if cash < ZERO {
+        return Err("usdt_balance không được âm.".to_string());
+    }
+    if fee < ZERO || fee >= dec("0.1", "fee ceiling")? {
+        return Err("fee_rate phải nằm trong [0, 0.1).".to_string());
+    }
+    if deploy_pct <= ZERO || deploy_pct > dec("0.75", "deployment cap")? {
+        return Err("max_deploy_pct phải nằm trong (0, 0.75].".to_string());
+    }
+    if asset_pct <= ZERO || asset_pct > dec("0.50", "asset cap")? {
+        return Err("max_asset_pct phải nằm trong (0, 0.50].".to_string());
+    }
+    if candidates.is_empty() {
+        return Err("Không có tài sản để phân bổ.".to_string());
+    }
+    for candidate in &candidates {
+        if candidate.instrument.trim().is_empty()
+            || !candidate.current_price.is_finite()
+            || candidate.current_price <= 0.0
+            || !candidate.quant_score.is_finite()
+            || !candidate.confidence_pct.is_finite()
+            || !candidate.average_entry_price.is_finite()
+            || !candidate.current_quantity.is_finite()
+            || candidate.average_entry_price < 0.0
+            || candidate.current_quantity < 0.0
+        {
+            return Err("Dữ liệu candidate có giá trị rỗng, âm hoặc không hữu hạn.".to_string());
+        }
+    }
+
+    let cash_f = f64_from_dec(cash);
+    let deployment_cap = cash_f * f64_from_dec(deploy_pct);
+    let dca_reserve_cap = deployment_cap * 0.20;
+    let primary_cap = deployment_cap - dca_reserve_cap;
+    let per_asset_cap = cash_f * f64_from_dec(asset_pct);
+    let fee_f = f64_from_dec(fee);
+
+    let mut weights: Vec<f64> = Vec::with_capacity(candidates.len());
+    let mut eligible = Vec::with_capacity(candidates.len());
+    for candidate in &candidates {
+        let confidence_factor = (0.50 + candidate.confidence_pct.clamp(0.0, 100.0) / 200.0)
+            .clamp(0.50, 1.0);
+        let score_factor = (candidate.quant_score.max(0.0) / 100.0).clamp(0.0, 1.0);
+        let is_blocked = candidate.regime == "bear_trend"
+            || candidate.regime == "high_volatility"
+            || candidate.overall_gate == "BLOCK_NEW_ORDERS_DOWNTREND"
+            || candidate.overall_gate == "BLOCK_NEW_ORDERS_HIGH_VOLATILITY";
+        let weight = if is_blocked {
+            0.0
+        } else if candidate.selected_strategy == "DARVAS_BREAKOUT_WITH_QUANT_CONFIRMATION"
+            && candidate.darvas_status == "CONFIRMED_UP_BREAKOUT"
+        {
+            (0.55 + score_factor * 0.45) * confidence_factor
+        } else if candidate.selected_strategy == "QUANT_TREND_FOLLOWING"
+            && candidate.action == "BUY"
+            && candidate.regime == "bull_trend"
+            && candidate.quant_score >= 35.0
+        {
+            score_factor * confidence_factor
+        } else if candidate.selected_strategy == "GRID_RANGE_MARKET"
+            && candidate.grid_status == "ACTIVE_RESEARCH_GRID"
+        {
+            (0.30 + score_factor * 0.20) * confidence_factor
+        } else {
+            0.0
+        };
+        eligible.push(weight > 0.0);
+        weights.push(weight);
+    }
+
+    // Allocate primary capital proportionally, iteratively redistributing
+    // unused budget when an asset reaches its per-asset cash ceiling.
+    let mut primary_allocations = vec![0.0_f64; candidates.len()];
+    let mut remaining_primary = primary_cap;
+    for _ in 0..candidates.len().saturating_add(1) {
+        if remaining_primary <= 1e-8 { break; }
+        let total_weight: f64 = weights.iter().enumerate()
+            .filter(|(index, weight)| eligible[*index] && **weight > 0.0)
+            .map(|(_, weight)| *weight)
+            .sum();
+        if total_weight <= 0.0 { break; }
+        let mut distributed = 0.0;
+        let mut capped_any = false;
+        for index in 0..candidates.len() {
+            if !eligible[index] || weights[index] <= 0.0 { continue; }
+            let headroom = (per_asset_cap - primary_allocations[index]).max(0.0);
+            let proposal = remaining_primary * weights[index] / total_weight;
+            let addition = proposal.min(headroom);
+            primary_allocations[index] += addition;
+            distributed += addition;
+            if addition + 1e-8 < proposal {
+                eligible[index] = false;
+                capped_any = true;
+            }
+        }
+        if distributed <= 1e-8 { break; }
+        remaining_primary = (remaining_primary - distributed).max(0.0);
+        if !capped_any { break; }
+    }
+
+    // Reserve up to 20% of deployment capacity for existing holdings which
+    // passed the DCA safety gate. Downtrends and high-volatility markets are
+    // deliberately excluded from new DCA allocation.
+    let mut dca_eligible: Vec<usize> = candidates.iter().enumerate()
+        .filter(|(_, c)| {
+            c.current_quantity > 0.0
+                && c.average_entry_price > 0.0
+                && c.dca_execution_gate.as_deref() == Some("MANUAL_REVIEW_ONLY")
+                && c.regime != "bear_trend"
+                && c.regime != "high_volatility"
+        })
+        .map(|(index, _)| index)
+        .collect();
+    let mut dca_allocations = vec![0.0_f64; candidates.len()];
+    if !dca_eligible.is_empty() && dca_reserve_cap >= 10.0 {
+        let per_holding = dca_reserve_cap / dca_eligible.len() as f64;
+        for index in dca_eligible.drain(..) {
+            dca_allocations[index] = per_holding;
+        }
+    }
+
+    let mut recommendations = Vec::with_capacity(candidates.len());
+    let mut primary_total = 0.0;
+    let mut dca_total = 0.0;
+    for (index, candidate) in candidates.iter().enumerate() {
+        let allocation = primary_allocations[index];
+        let dca_budget = dca_allocations[index];
+        let (strategy, entry_price, reason) = if allocation <= 1e-8 {
+            if candidate.regime == "high_volatility" {
+                ("HOLD".to_string(), None, "ATR biến động cao: không cấp ngân sách mua mới.".to_string())
+            } else if candidate.regime == "bear_trend" {
+                ("HOLD".to_string(), None, "Xu hướng giảm: không cấp vốn Grid/Darvas/Quant mới.".to_string())
+            } else {
+                ("WAIT".to_string(), None, "Chưa đủ điều kiện hoặc tài sản khác có mức ưu tiên cao hơn.".to_string())
+            }
+        } else if candidate.selected_strategy == "GRID_RANGE_MARKET"
+            && candidate.grid_status == "ACTIVE_RESEARCH_GRID"
+        {
+            let entry = candidate.grid_buy_levels.first()
+                .map(|level| level.buy_price)
+                .filter(|price| price.is_finite() && *price > 0.0);
+            ("GRID".to_string(), entry, "Chia vốn theo các rung Grid; không dùng lệnh bán vượt tồn kho coin đang có.".to_string())
+        } else if candidate.selected_strategy == "DARVAS_BREAKOUT_WITH_QUANT_CONFIRMATION"
+            && candidate.darvas_status == "CONFIRMED_UP_BREAKOUT"
+        {
+            let entry = candidate.darvas_trigger_price
+                .filter(|price| price.is_finite() && *price > 0.0)
+                .or(Some(candidate.current_price));
+            ("DARVAS".to_string(), entry, "Breakout được Quant xác nhận; mức kích hoạt là tham chiếu, cần kiểm tra giá hiện tại và slippage.".to_string())
+        } else {
+            ("QUANT_TREND".to_string(), Some(candidate.current_price), "Quant trend-following đủ điều kiện; giá hiện tại chỉ là tham chiếu lập kế hoạch.".to_string())
+        };
+
+        let mut grid_levels = Vec::new();
+        let mut estimated_quantity = 0.0;
+        if allocation > 1e-8 {
+            if strategy == "GRID" && !candidate.grid_buy_levels.is_empty() {
+                let original_weight_sum: f64 = candidate.grid_buy_levels.iter()
+                    .map(|level| level.allocation_usdt.max(0.0))
+                    .sum();
+                for level in &candidate.grid_buy_levels {
+                    let portion = if original_weight_sum > 0.0 {
+                        allocation * level.allocation_usdt.max(0.0) / original_weight_sum
+                    } else {
+                        allocation / candidate.grid_buy_levels.len() as f64
+                    };
+                    let quantity = portion / (level.buy_price * (1.0 + fee_f));
+                    estimated_quantity += quantity;
+                    grid_levels.push(AccountGridLevelOutput {
+                        level: level.level,
+                        buy_price: level.buy_price,
+                        take_profit_price: level.take_profit_price,
+                        allocation_usdt: portion,
+                        estimated_quantity: quantity,
+                        estimated_net_edge_after_fees_pct: level.estimated_net_edge_after_fees_pct,
+                    });
+                }
+            } else if let Some(entry) = entry_price {
+                estimated_quantity = allocation / (entry * (1.0 + fee_f));
+            }
+        }
+        primary_total += allocation;
+        dca_total += dca_budget;
+        recommendations.push(AccountAssetRecommendation {
+            instrument: candidate.instrument.clone(),
+            strategy,
+            status: if allocation > 1e-8 { "RESEARCH_ALLOCATION" } else { "NO_NEW_ALLOCATION" }.to_string(),
+            risk_gate: candidate.overall_gate.clone(),
+            quant_score: candidate.quant_score,
+            confidence_pct: candidate.confidence_pct,
+            regime: candidate.regime.clone(),
+            current_price: candidate.current_price,
+            allocation_usdt: allocation,
+            allocation_pct_of_usdt: if cash_f > 0.0 { allocation / cash_f * 100.0 } else { 0.0 },
+            entry_reference_price: entry_price,
+            estimated_quantity_before_exchange_rounding: estimated_quantity,
+            grid_levels,
+            dca_budget_usdt: dca_budget,
+            dca_gate: candidate.dca_execution_gate.clone(),
+            reason,
+        });
+    }
+
+    let total_allocated = primary_total + dca_total;
+    let reserve = (cash_f - total_allocated).max(0.0);
+    Ok(AccountAllocationOutput {
+        engine: "rust".to_string(),
+        engine_version: env!("CARGO_PKG_VERSION").to_string(),
+        allocation_model_version: "account_allocator_v1".to_string(),
+        available_usdt: cash_f,
+        deployment_cap_usdt: deployment_cap,
+        primary_strategy_budget_cap_usdt: primary_cap,
+        dca_reserve_budget_cap_usdt: dca_reserve_cap,
+        primary_strategy_allocated_usdt: primary_total,
+        dca_budget_allocated_usdt: dca_total,
+        total_allocated_usdt: total_allocated,
+        unallocated_usdt_reserve: reserve,
+        recommendations,
+        notes: vec![
+            "Đây là đề xuất nghiên cứu dựa trên số dư do người dùng nhập, không phải số dư OKX đã xác thực.".to_string(),
+            "Tối đa 75% USDT được đưa vào hạn mức triển khai; mô hình mặc định 50%, trong đó tối đa 20% hạn mức dành riêng cho DCA.".to_string(),
+            "Mỗi tài sản có trần phân bổ độc lập; phần vốn không được cấp phát vẫn nằm trong USDT dự trữ.".to_string(),
+            "Không tự bán coin đang nắm giữ; số lượng mua là ước tính trước khi làm tròn theo quy tắc sàn.".to_string(),
+        ],
+    })
+}
+
+#[pyfunction]
+fn allocate_account_json(candidates_json: &str, config_json: &str) -> PyResult<String> {
+    let candidates: Vec<AccountAssetCandidate> = serde_json::from_str(candidates_json)
+        .map_err(|err| PyValueError::new_err(format!("Invalid account candidates JSON: {err}")))?;
+    let config: AccountAllocationConfig = serde_json::from_str(config_json)
+        .map_err(|err| PyValueError::new_err(format!("Invalid account allocation config JSON: {err}")))?;
+    let result = allocate_account(candidates, config).map_err(PyValueError::new_err)?;
+    serde_json::to_string(&result)
+        .map_err(|err| PyValueError::new_err(format!("Cannot serialize account allocation: {err}")))
+}
+
+
 #[pyfunction]
 fn engine_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
@@ -2109,6 +2432,7 @@ fn _rust_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(exit_is_allowed_py, m)?)?;
     m.add_function(wrap_pyfunction!(plan_dca_json, m)?)?;
     m.add_function(wrap_pyfunction!(portfolio_brain_json, m)?)?;
+    m.add_function(wrap_pyfunction!(allocate_account_json, m)?)?;
     m.add_function(wrap_pyfunction!(engine_version, m)?)?;
     Ok(())
 }

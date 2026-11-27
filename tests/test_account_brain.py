@@ -53,6 +53,14 @@ def test_account_brain_compares_all_three_assets_and_uses_one_shared_cash_limit(
                 "confidence_pct": 80.0,
                 "regime": "range_or_transition",
                 "action": "HOLD",
+                "raw_action_before_pnl_gate": "SELL",
+                "sell_gate": {
+                    "status": "SELL_BLOCKED_HOLD_POSITION",
+                    "minimum_net_return_pct": 1.5,
+                    "net_pnl_after_estimated_entry_and_exit_fees_usdt": -1.0,
+                    "net_return_after_estimated_entry_and_exit_fees_pct": -1.0,
+                    "sell_allowed_by_pnl_gate": False,
+                },
             },
             "darvas": {"status": "INSIDE_DARVAS_BOX", "trigger_price": None},
             "grid": {
@@ -84,3 +92,7 @@ def test_account_brain_compares_all_three_assets_and_uses_one_shared_cash_limit(
     assert result["total_allocated_usdt"] <= 250.0
     assert all(item["allocation_usdt"] <= 125.0 for item in result["recommendations"])
     assert all(item["strategy"] == "GRID" for item in result["recommendations"])
+    assert all(item["quant_action"] == "HOLD" for item in result["recommendations"])
+    assert all(item["raw_quant_action"] == "SELL" for item in result["recommendations"])
+    assert all(item["sell_gate"]["sell_allowed_by_pnl_gate"] is False for item in result["recommendations"])
+    assert result["history_collection"]["BTC-USDT"]["rows"] == 100

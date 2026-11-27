@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import json
 import math
+from zoneinfo import ZoneInfo
+
+import pandas as pd
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
@@ -64,11 +67,13 @@ def _serialize_candles(candles: Any) -> str:
 
     records = []
     for row in candles.to_dict(orient="records"):
-        timestamp = row["timestamp"]
-        if hasattr(timestamp, "isoformat"):
-            timestamp = timestamp.isoformat()
+        timestamp = pd.Timestamp(row["timestamp"])
+        if timestamp.tzinfo is None:
+            # OKX candles are normalized to UTC before they reach Rust.
+            timestamp = timestamp.tz_localize("UTC")
+        timestamp = timestamp.tz_convert(ZoneInfo("Asia/Ho_Chi_Minh"))
         record = {
-            "timestamp": str(timestamp),
+            "timestamp": timestamp.isoformat(),
             "open": _number_string(row["open"], "open"),
             "high": _number_string(row["high"], "high"),
             "low": _number_string(row["low"], "low"),

@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 
 from .config import ALLOWED_INSTRUMENTS, load_settings
+from .forecast_tracking import record_engine_forecast
 from .okx_client import OKXPublicClient
 from .portfolio_brain import evaluate_portfolio_brain
 from .quant_factors import add_quant_factors, factor_snapshot
@@ -372,6 +373,10 @@ def forecast_asset(
     result = forecast_from_candles(
         candles, pair, effective_bar, simulations=simulations
     )
+    try:
+        result["tracking_records_added"] = record_engine_forecast(result)
+    except Exception as exc:
+        result["tracking_warning"] = str(exc)
     if include_prediction_markets:
         try:
             from .prediction_markets import fetch_prediction_market_context

@@ -23,6 +23,14 @@ from typing import Any
 import httpx
 
 from .dca import calculate_dca_plan, normalize_instrument
+from .probability_engine import forecast_asset, forecast_all_assets, format_probability_forecast
+from .ai_forecasts import (
+    DEFAULT_STORE as DEFAULT_AI_FORECAST_STORE,
+    AIForecastError,
+    ai_forecast_consensus,
+    build_three_ai_prompts,
+    import_ai_forecast,
+)
 from .portfolio_brain import calculate_portfolio_brain
 from .account_brain import analyze_account_portfolio
 from .portfolio_store import ASSETS as PORTFOLIO_ASSETS, PortfolioStore, PortfolioStoreError
@@ -564,6 +572,7 @@ class TelegramQuantBot:
         self.token = token
         self.allowed_user_ids = allowed_user_ids
         self.news_store = Path(news_store)
+        self.ai_forecast_store = Path(os.getenv("AI_FORECAST_STORE_PATH", str(DEFAULT_AI_FORECAST_STORE)))
         self.portfolio_store = portfolio_store or PortfolioStore(
             os.getenv("PORTFOLIO_STORE_PATH", "data/portfolio_state.json")
         )
@@ -860,6 +869,9 @@ class TelegramQuantBot:
             "/recommend — Engine Rust phân bổ vốn cho BTC/ETH/SOL.\n"
             "/cancel — Hủy quy trình nhập liệu đang thực hiện.\n"
             "/news — Tạo prompt nghiên cứu tin tức để dán vào ChatGPT web.\n"
+            "/forecast [BTC|ETH|SOL|ALL] [SIMULATIONS] — Mô phỏng xác suất và dải giá 1/7/30/90 ngày.\n"
+            "/ai-prompts — Tạo ba prompt riêng cho ChatGPT, DeepSeek và Gemini.\n"
+            "/ai-forecast — Xem dự báo AI đã nhập và mức bất đồng.\n"
             "/score — Xem điểm AI đã nhập gần nhất.\n"
             "/status — Kiểm tra cấu hình và trạng thái dữ liệu.\n"
             "/import — Hướng dẫn gửi khối điểm AI.\n"
@@ -897,6 +909,23 @@ class TelegramQuantBot:
 
         if command == "recommend":
             self._run_account_recommendations(chat_id)
+            return
+
+        if command in {"forecast", "probability"}:
+            self._run_probability_forecast(chat_id, argument)
+            return
+
+        if command in {"ai-prompts", "forecast-prompts"}:
+            self._run_three_ai_prompts(chat_id)
+            return
+
+        if command in {"ai-forecast", "ai-score"}:
+            summary = ai_forecast_consensus(self.ai_forecast_store)
+            self.send_text(chat_id, json.dumps(summary, ensure_ascii=False, indent=2))
+            return
+
+        if command == "ai-import":
+            self.send_text(chat_id, "Hãy gửi nguyên JSON cuối câu trả lời AI, gồm provider, as_of và forecasts. provider phải là chatgpt, deepseek hoặc gemini.")
             return
 
         if command in {"news", "prompt"}:
@@ -955,6 +984,42 @@ class TelegramQuantBot:
             return
 
         self.send_text(chat_id, "Lệnh không được hỗ trợ. Gõ /help để xem các lệnh.")
+
+    def _run_probability_forecast(self, chat_id: int, argument: str) -> None:
+        parts = argument.split()
+        asset = parts[0].upper() if parts else "ALL"
+        if asset not in {"ALL", *ASSETS}:
+            self.send_text(chat_id, "Tài sản nhận ALL, BTC, ETH hoặc SOL.")
+            return
+        if len(parts) > 2:
+            self.send_text(chat_id, "Cú pháp: /forecast [ALL|BTC|ETH|SOL] [1000–50000 mô phỏng]")
+            return
+        try:
+            simulations = int(parts[1]) if len(parts) == 2 else 6000
+            if not 1000 <= simulations <= 50000:
+                raise ValueError("Số mô phỏng phải nằm trong khoảng 1.000–50.000.")
+            if asset == "ALL":
+                report = forecast_all_assets(bar=self.bar, candle_limit=self.candle_limit, simulations=simulations)
+            else:
+                report = forecast_asset(f"{asset}-USDT", bar=self.bar, candle_limit=self.candle_limit, simulations=simulations, include_prediction_markets=True)
+            self.send_text(chat_id, format_probability_forecast(report))
+        except (ValueError, RuntimeError) as exc:
+            self.send_text(chat_id, "Không tạo được dự báo xác suất:\n" + str(exc))
+        except Exception:
+            LOG.exception("Probability forecast failed")
+            self.send_text(chat_id, "Có lỗi khi mô phỏng xác suất. Hãy kiểm tra log bot.")
+
+    def _run_three_ai_prompts(self, chat_id: int) -> None:
+        try:
+            self.send_text(chat_id, "Đang tạo dữ liệu giá, mô phỏng engine và đối chiếu thị trường dự đoán cho BTC/ETH/SOL...")
+            report = forecast_all_assets(bar=self.bar, candle_limit=self.candle_limit, simulations=6000)
+            prompts = build_three_ai_prompts(report)
+            for provider, prompt in prompts.items():
+                self.send_text(chat_id, "===== PROMPT " + provider.upper() + " =====\n\n" + prompt)
+            self.send_text(chat_id, "Sau khi từng AI trả lời, hãy gửi nguyên JSON ở cuối báo cáo vào bot. Bot lưu riêng từng nhà cung cấp và chỉ tóm tắt mức đồng thuận; chưa gộp thành xác suất cuối cùng.")
+        except Exception:
+            LOG.exception("Could not build three-AI prompts")
+            self.send_text(chat_id, "Không tạo được prompt AI. Hãy kiểm tra log bot.")
 
     def _run_dca_plan(self, chat_id: int, argument: str) -> None:
         try:
@@ -1104,6 +1169,15 @@ class TelegramQuantBot:
             self._handle_command(chat_id, command, argument, user_id=user_id)
             return
 
+        if '"forecasts"' in text and '"provider"' in text:
+            try:
+                record = import_ai_forecast(text, self.ai_forecast_store)
+            except AIForecastError as exc:
+                self.send_text(chat_id, "❌ JSON dự báo AI chưa hợp lệ: " + str(exc))
+                return
+            summary = ai_forecast_consensus(self.ai_forecast_store)
+            self.send_text(chat_id, f"✅ Đã lưu dự báo từ {record['provider'].upper()} — {len(record['forecasts'])} dòng.\n\n" + json.dumps(summary, ensure_ascii=False, indent=2))
+            return
         if looks_like_assessment(text):
             try:
                 assessment = import_ai_assessment(text, self.news_store)

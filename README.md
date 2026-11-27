@@ -262,3 +262,89 @@ Nếu chỉ dán ba dòng \`BTC=...\`, \`ETH=...\`, \`SOL=...\`, hệ thống v�
 \`\`\`powershell
 python -m pytest tests/test_news_intelligence.py -q
 \`\`\`
+
+
+## Telegram Bot — nhận báo cáo Quant qua Telegram
+
+Bot dùng Telegram Bot API ở chế độ long polling và chỉ sử dụng thư viện \`httpx\` đã có trong dự án. Bot có thể chạy trên máy Windows khi bạn mở PowerShell, hoặc chạy như một worker process trên máy chủ luôn bật.
+
+### Các lệnh
+
+| Lệnh | Kết quả |
+|---|---|
+| \`/start\` hoặc \`/help\` | Hướng dẫn sử dụng |
+| \`/report\` | Lấy nến Spot đã đóng từ OKX, chạy lõi Rust và gửi báo cáo BTC/ETH/SOL |
+| \`/news\` | Tạo prompt nghiên cứu tin tức theo mốc đánh giá trước để bạn dán vào ChatGPT web |
+| \`/score\` | Xem điểm AI BTC/ETH/SOL đã nhập gần nhất |
+| \`/status\` | Kiểm tra cấu hình, mốc cập nhật và lịch sử điểm AI |
+| \`/import\` | Hướng dẫn nhập điểm |
+| \`/whoami\` | Hiển thị Telegram ID của chính tài khoản đang nhắn tin |
+
+Bạn cũng có thể gửi trực tiếp khối máy đọc gồm \`BTC=...\`, \`ETH=...\`, \`SOL=...\` trong một tin nhắn. Bot xác thực, lưu lịch sử điểm và trả lại kết quả. Tin nhắn dài được chia thành các phần nhỏ hơn giới hạn Telegram.
+
+### Tạo bot Telegram
+
+1. Mở Telegram, tìm tài khoản chính thức \`@BotFather\`.
+2. Gửi \`/newbot\`, làm theo hướng dẫn và lưu token BotFather cung cấp. Không gửi token vào GitHub, nhóm chat hoặc cuộc trò chuyện công khai.
+3. Mở cuộc trò chuyện với bot mới tạo và bấm Start.
+
+### Chạy trên Windows PowerShell
+
+Trong thư mục dự án, kích hoạt môi trường ảo đã cài Quant Engine:
+
+\`\`\`powershell
+cd C:\Users\<TEN_NGUOI_DUNG>\Trading_dinh_luong
+.\.venv\Scripts\Activate.ps1
+\`\`\`
+
+Đặt token vào biến môi trường của cửa sổ PowerShell hiện tại (thay giá trị minh họa bằng token BotFather):
+
+\`\`\`powershell
+$env:TELEGRAM_BOT_TOKEN = "TOKEN_CUA_BAN"
+$env:TELEGRAM_ALLOWED_USER_IDS = ""
+python -m quant_okx.telegram_bot
+\`\`\`
+
+Mở Telegram và gửi \`/whoami\`. Bot trả về ID số của chính tài khoản đó. Dừng bot bằng \`Ctrl+C\`, sau đó cấu hình ID vừa nhận:
+
+\`\`\`powershell
+$env:TELEGRAM_ALLOWED_USER_IDS = "123456789"
+python -m quant_okx.telegram_bot
+\`\`\`
+
+Thay \`123456789\` bằng ID thật. Từ thời điểm này, chỉ các ID trong danh sách mới có thể dùng các chức năng. Có thể khai báo nhiều ID, phân cách bằng dấu phẩy.
+
+### Luồng nghiên cứu tin tức qua Telegram
+
+1. Gửi \`/news\`; bot trả prompt.
+2. Sao chép prompt sang ChatGPT bản web có tìm kiếm Internet.
+3. Khi ChatGPT hoàn tất, sao chép **khối máy đọc cuối báo cáo** và gửi lại bot trong một tin nhắn.
+4. Bot xác thực và lưu điểm BTC/ETH/SOL.
+5. Gửi \`/score\` để xem điểm hoặc \`/report\` để xem kết hợp với báo cáo định lượng.
+
+Đây vẫn là quy trình ChatGPT web có thao tác thủ công; Telegram bot không tự điều khiển phiên đăng nhập ChatGPT web hoặc tự nghiên cứu tin tức khi bạn không gửi prompt.
+
+### Chạy bot tự động 24/7
+
+Để nhận lệnh khi máy tính cá nhân đã tắt, phải chạy tiến trình \`python -m quant_okx.telegram_bot\` trên máy chủ/worker luôn hoạt động. Tạo các biến môi trường bí mật trên nền tảng lưu trữ:
+
+- \`TELEGRAM_BOT_TOKEN\`
+- \`TELEGRAM_ALLOWED_USER_IDS\`
+- \`TELEGRAM_BAR\` (mặc định \`4H\`)
+- \`TELEGRAM_CANDLE_LIMIT\` (mặc định \`300\`)
+
+Lệnh worker:
+
+\`\`\`text
+python -m quant_okx.telegram_bot
+\`\`\`
+
+Tệp \`Procfile\` khai báo worker process cho nền tảng hỗ trợ Procfile. Khi triển khai trên Railway, liên kết repository này và thiết lập biến trong phần Variables của service. Không bật đồng thời một bản polling khác với cùng token; Telegram quy định getUpdates và webhook loại trừ nhau, và chỉ nên có một tiến trình polling cho cùng token.
+
+### Ranh giới an toàn
+
+- Bot chỉ sử dụng OKX public market data, không cần OKX API key.
+- Bot không gửi lệnh mua/bán, không lưu API key giao dịch và không chuyển tiền.
+- \`/report\` là phân tích/backtest từ dữ liệu lịch sử, không phải trạng thái lệnh đang mở trên tài khoản OKX.
+- Điểm AI là bối cảnh nghiên cứu; không điều khiển BUY/SELL/HOLD hoặc sizing trong Rust.
+- Token Telegram phải được giữ kín. Whitelist user ID giúp ngăn tài khoản khác điều khiển bot.

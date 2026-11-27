@@ -240,7 +240,8 @@ def format_account_recommendations(report: dict[str, Any]) -> str:
                     [f"  Vốn quy đổi theo giá vốn USDT P2P: {_format_number(item.get('allocation_cost_estimate_vnd'), 0, ' VND')}"]
                     if item.get("allocation_cost_estimate_vnd") is not None else []
                 ),
-                f"  Giá tham chiếu: {_format_number(item.get('entry_reference_price'), 4, ' USDT')}",
+                f"  Giá hiện tại: {_format_number(item.get('current_price'), 4, ' USDT')}",
+                f"  Giá tham chiếu/kích hoạt: {_format_number(item.get('entry_reference_price'), 4, ' USDT')}",
                 f"  Lượng mua ước tính: {_format_number(item.get('estimated_quantity_before_exchange_rounding'), 8, ' ' + asset)}",
                 f"  Cổng: {item.get('risk_gate', 'N/A')}",
             ])
@@ -262,6 +263,11 @@ def format_account_recommendations(report: dict[str, Any]) -> str:
                 f"{dca.get('number_of_levels', 0)} tầng | "
                 f"ngân sách {_format_number(dca.get('planned_budget_usdt'), 2, ' USDT')}"
             )
+            if item.get("dca_cost_estimate_vnd") is not None:
+                lines.append(
+                    f"    VND tham chiếu theo giá vốn USDT P2P: "
+                    f"{_format_number(item.get('dca_cost_estimate_vnd'), 0, ' VND')}"
+                )
             for level in dca.get("levels", []):
                 lines.append(
                     f"    DCA {level['level']}: {_format_number(level['price'], 4, ' USDT')}"

@@ -1082,8 +1082,6 @@ class TelegramQuantBot:
             "quant_okx.cli",
             "--bar",
             self.bar,
-            "--limit",
-            str(self.candle_limit),
             "--news-store",
             str(self.news_store),
             "--news-max-age-hours",

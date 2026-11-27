@@ -32,3 +32,6 @@ Thumbs.db
 
 # Local AI news assessments (never commit personal research history)
 /data/news_assessments.jsonl
+
+# Manual P2P/portfolio ledger (never commit personal account balances)
+/data/portfolio_state.json

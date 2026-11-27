@@ -298,6 +298,19 @@ def test_telegram_p2p_flow_records_vnd_and_rate_and_prevents_stale_double_confir
     )
     sent = []
     monkeypatch.setattr(bot, "send_text", lambda chat_id, text, **kwargs: sent.append((chat_id, text, kwargs)))
+    import quant_okx.telegram_bot as telegram_module
+    monkeypatch.setattr(
+        telegram_module,
+        "analyze_account_portfolio",
+        lambda *args, **kwargs: {
+            "bar": "4H", "last_candle_utc": "2026-11-27T00:00:00Z",
+            "available_usdt": 200, "deployment_cap_usdt": 100,
+            "primary_strategy_allocated_usdt": 0, "dca_budget_allocated_usdt": 0,
+            "unallocated_usdt_reserve": 200, "recommendations": [],
+            "market_errors": [], "market_candidates": [], "notes": [],
+            "account_balances": {},
+        },
+    )
     monkeypatch.setattr(bot, "_call", lambda method, payload=None: {})
     try:
         bot.handle_update({
@@ -357,6 +370,19 @@ def test_telegram_balance_edit_button_workflow_updates_all_asset_balances(
     )
     sent = []
     monkeypatch.setattr(bot, "send_text", lambda chat_id, text, **kwargs: sent.append((chat_id, text, kwargs)))
+    import quant_okx.telegram_bot as telegram_module
+    monkeypatch.setattr(
+        telegram_module,
+        "analyze_account_portfolio",
+        lambda *args, **kwargs: {
+            "bar": "4H", "last_candle_utc": "2026-11-27T00:00:00Z",
+            "available_usdt": 200, "deployment_cap_usdt": 100,
+            "primary_strategy_allocated_usdt": 0, "dca_budget_allocated_usdt": 0,
+            "unallocated_usdt_reserve": 200, "recommendations": [],
+            "market_errors": [], "market_candidates": [], "notes": [],
+            "account_balances": {},
+        },
+    )
     try:
         bot.handle_update({
             "message": {

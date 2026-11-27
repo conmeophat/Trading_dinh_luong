@@ -2788,7 +2788,7 @@ mod tests {
     }
 
     #[test]
-    fn account_allocator_obeys_total_and_per_asset_cash_caps():
+    fn account_allocator_obeys_total_and_per_asset_cash_caps() {
         let candidates = vec![
             account_candidate("BTC-USDT", "range_or_transition", "GRID_RANGE_MARKET", false),
             account_candidate("ETH-USDT", "range_or_transition", "GRID_RANGE_MARKET", false),
@@ -2809,7 +2809,7 @@ mod tests {
     }
 
     #[test]
-    fn account_allocator_keeps_cash_unallocated_when_all_markets_are_blocked():
+    fn account_allocator_keeps_cash_unallocated_when_all_markets_are_blocked() {
         let candidates = vec![
             account_candidate("BTC-USDT", "bear_trend", "DEFENSIVE_WAIT_FOR_TREND", false),
             account_candidate("ETH-USDT", "high_volatility", "DEFENSIVE_NO_NEW_ORDERS", false),
@@ -2820,7 +2820,7 @@ mod tests {
     }
 
     #[test]
-    fn account_allocator_rejects_invalid_allocation_limits():
+    fn account_allocator_rejects_invalid_allocation_limits() {
         let candidates = vec![
             account_candidate("BTC-USDT", "range_or_transition", "GRID_RANGE_MARKET", false),
         ];

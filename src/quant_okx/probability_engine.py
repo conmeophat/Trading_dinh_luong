@@ -314,11 +314,15 @@ def forecast_from_candles(
         except Exception as exc:
             rust_context = {"engine": "rust", "error": str(exc)}
 
+    last_candle_open = pd.Timestamp(candles.iloc[-1]["timestamp"])
+    bar_duration = {"1H": pd.Timedelta(hours=1), "4H": pd.Timedelta(hours=4), "1D": pd.Timedelta(days=1)}[timeframe]
+    forecast_as_of = (last_candle_open + bar_duration).isoformat()
+
     return {
         "schema_version": 1,
         "instrument": pair,
         "bar": timeframe,
-        "as_of": str(candles.iloc[-1].get("timestamp")),
+        "as_of": forecast_as_of,
         "current_price": current_price,
         "history_candles": int(len(candles)),
         "history_returns": int(log_returns.size),

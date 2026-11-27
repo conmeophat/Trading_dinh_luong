@@ -32,3 +32,17 @@ def test_input_frame_is_not_mutated():
     columns_before = list(original.columns)
     add_indicators(original)
     assert list(original.columns) == columns_before
+
+
+
+def test_advanced_indicators_are_calculated_in_rust():
+    result = add_indicators(sample_candles(260))
+    expected = {
+        "ema200", "macd_hist", "adx14", "plus_di14", "minus_di14",
+        "volume_ratio20", "obv_flow20", "bb_position20", "structure_score20",
+    }
+    assert expected.issubset(result.columns)
+    assert pd.notna(result.iloc[-1]["ema200"])
+    assert pd.notna(result.iloc[-1]["macd_hist"])
+    assert pd.notna(result.iloc[-1]["adx14"])
+    assert result.iloc[-1]["volume_ratio20"] > 0

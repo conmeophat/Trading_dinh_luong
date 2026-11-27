@@ -8,6 +8,7 @@ places orders. News scores are imported only as research context.
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import os

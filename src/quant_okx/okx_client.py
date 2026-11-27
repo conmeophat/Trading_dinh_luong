@@ -102,19 +102,23 @@ class OKXPublicClient:
         self,
         instrument: str,
         bar: str = "1D",
-        limit: int = 2500,
+        limit: int | None = None,
         closed_only: bool = True,
+        max_bars: int = 100_000,
     ) -> pd.DataFrame:
-        """Paginate OKX historical candles and return the newest requested rows.
+        """Paginate historical OHLCV until the oldest available row by default.
 
-        The history endpoint returns bars before an after timestamp. Each page
-        requests at most 300 rows; the cursor moves to the oldest timestamp in
-        the previous page. No private API key is used.
+        OKX history-candles pages are limited to 100 records. When limit=None,
+        this method pages backwards until the endpoint is exhausted, subject to
+        a high safety cap. An explicit limit returns the newest requested rows.
         """
-        if not 1 <= limit <= 5000:
-            raise ValueError("history limit must be between 1 and 5000.")
+        if limit is not None and not 1 <= limit <= max_bars:
+            raise ValueError(f"history limit must be between 1 and {max_bars}.")
+        if not 100 <= max_bars <= 250_000:
+            raise ValueError("max_bars must be between 100 and 250000.")
 
-        page_size = 300
+        target = max_bars if limit is None else limit
+        page_size = 100
         columns = [
             "timestamp", "open", "high", "low", "close",
             "volume", "volume_currency", "volume_quote", "confirm",
@@ -122,12 +126,13 @@ class OKXPublicClient:
         collected: list[list[Any]] = []
         cursor: str | None = None
         last_cursor_ms: int | None = None
+        exhausted = False
 
-        while len(collected) < limit:
+        while len(collected) < target:
             params: dict[str, Any] = {
                 "instId": instrument,
                 "bar": bar,
-                "limit": str(min(page_size, limit - len(collected))),
+                "limit": str(min(page_size, target - len(collected))),
             }
             if cursor is not None:
                 params["after"] = cursor
@@ -135,6 +140,7 @@ class OKXPublicClient:
             payload = self._get("/api/v5/market/history-candles", params)
             rows = payload.get("data", [])
             if not rows:
+                exhausted = True
                 break
 
             page_rows = [
@@ -152,6 +158,7 @@ class OKXPublicClient:
                 except (TypeError, ValueError, IndexError):
                     continue
             if not timestamps:
+                exhausted = True
                 break
 
             oldest = min(timestamps)
@@ -160,13 +167,21 @@ class OKXPublicClient:
             last_cursor_ms = oldest
             cursor = str(oldest)
 
-            # OKX documents a 20 requests / 2 seconds IP rate limit for this
-            # history endpoint. A small pause avoids aggressive page bursts.
-            if len(collected) < limit:
+            if len(rows) < page_size:
+                # Do one more page to confirm no older rows exist. Some API
+                # pages can contain fewer completed rows after confirm filtering.
+                if len(collected) >= target:
+                    break
+
+            if len(collected) < target:
+                # 20 requests / 2 seconds: 0.11s stays below the documented cap.
                 time.sleep(0.11)
 
         if not collected:
-            return pd.DataFrame(columns=columns)
+            frame = pd.DataFrame(columns=columns)
+            frame.attrs["history_complete"] = exhausted
+            frame.attrs["history_safety_cap_reached"] = not exhausted and limit is None
+            return frame
 
         frame = pd.DataFrame(collected, columns=columns)
         frame["timestamp"] = pd.to_datetime(
@@ -182,4 +197,11 @@ class OKXPublicClient:
             frame[column] = pd.to_numeric(frame[column], errors="coerce")
         frame = frame.dropna(subset=["timestamp", "open", "high", "low", "close"])
         frame = frame.sort_values("timestamp").drop_duplicates("timestamp")
-        return frame.tail(limit).reset_index(drop=True)
+        frame = frame.tail(target).reset_index(drop=True)
+        frame.attrs["history_complete"] = exhausted
+        frame.attrs["history_safety_cap_reached"] = (
+            limit is None and not exhausted and len(collected) >= target
+        )
+        frame.attrs["history_mode"] = "full_to_oldest_available" if limit is None else "capped_limit"
+        frame.attrs["history_rows"] = len(frame)
+        return frame

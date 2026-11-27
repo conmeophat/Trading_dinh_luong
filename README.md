@@ -483,3 +483,106 @@ Rust unit tests kiểm tra:
 - lớp profit guard không bị mô hình vượt qua.
 
 Python integration tests kiểm tra schema của điểm mô hình, các trường chỉ báo nâng cao, adapter chiến lược và Telegram.
+
+
+## Hybrid Strategy Brain — Grid Trading + Darvas + DCA + Quant (Rust)
+
+Phiên bản điều phối: \`hybrid_grid_darvas_dca_quant_v1\`. Bốn chiến lược không chạy độc lập rồi cộng vốn một cách mù quáng. Rust trước tiên xác định regime và cổng rủi ro bằng Quant, sau đó chỉ bật lớp chiến lược phù hợp.
+
+### Vai trò của từng lớp
+
+| Lớp | Nhiệm vụ | Điều kiện ưu tiên / điều kiện tắt |
+|---|---|---|
+| Quant đa yếu tố | Chấm xu hướng, động lượng, ADX/DMI, volume flow, biến động và cấu trúc giá | Là lớp quyết định regime, confidence và risk gate cho toàn bộ bộ não |
+| Darvas Box | Dựng hộp giá từ các nến trước; phát hiện phá vỡ đỉnh/đáy | Breakout tăng chỉ được xác nhận khi vượt hộp, volume ratio ít nhất 1.20, Quant score từ 35, confidence từ 55% và không ở high volatility |
+| Grid Trading | Tạo các rung mua phía dưới giá hiện tại; mỗi rung có giá chốt lời ở rung liền trên | Chỉ tạo lưới khi Quant nhận diện range/transition, ADX dưới 25, ATR dưới 6% và dữ liệu đủ; tắt trong downtrend/high volatility |
+| DCA | Tạo nhiều tầng mua thấp hơn giá vốn và giá thị trường, khoảng cách thích ứng ATR và hỗ trợ gần | Chỉ xuất kế hoạch khi người dùng cung cấp giá vốn + số lượng hiện tại + ngân sách; downtrend, RSI quá bán sâu hoặc ATR lớn sẽ kích hoạt cổng chờ |
+
+### Cách điều phối và chia vốn
+
+- Regime đi ngang: Grid là lớp chính, tối đa 60% hạn mức triển khai; DCA nếu có vị thế chỉ được dùng phần hạn mức còn lại.
+- Darvas breakout được Quant xác nhận: ưu tiên Darvas, tắt Grid; ngân sách chiến lược chính tối đa 60% hạn mức triển khai.
+- Bull trend nhưng chưa có Darvas breakout: Quant trend-following chỉ được xem xét khi tín hiệu Rust là BUY.
+- Bear trend hoặc high volatility: không đề xuất Grid và không phân bổ ngân sách chiến lược chính; DCA nếu có chỉ là kịch bản chờ qua execution gate.
+- \`max_deploy_pct\` mặc định 50% và không được lớn hơn 75%. Phần tiền mặt còn lại hiển thị riêng là \`unallocated_reserve_usdt\`.
+- Tổng ngân sách Grid/Darvas/Quant và DCA được giới hạn trong một trần vốn duy nhất. DCA không được phép tự lấy lại phần vốn đã phân bổ cho chiến lược chính.
+
+Các phần trăm trên là giới hạn ngân sách của kế hoạch nghiên cứu, không phải tỷ lệ phân bổ tối ưu đã được backtest chứng minh. Cần kiểm định walk-forward trước khi điều chỉnh.
+
+### Sử dụng trong Telegram
+
+Lệnh mới:
+
+\`\`\`text
+/brain BTC CASH
+/brain BTC CASH AVG_ENTRY QTY DCA_BUDGET
+\`\`\`
+
+Ví dụ chỉ đánh giá Grid/Darvas/Quant:
+
+\`\`\`text
+/brain BTC 500
+\`\`\`
+
+Ví dụ đã nắm giữ BTC và muốn lập thêm tầng DCA:
+
+\`\`\`text
+/brain BTC 500 95000 0.002 150
+\`\`\`
+
+Thay \`BTC\` bằng \`ETH\` hoặc \`SOL\`. \`CASH\` là số USDT khả dụng mà người dùng tự khai báo, không phải số dư được đọc từ tài khoản OKX. \`AVG_ENTRY\` là giá vốn hiện tại, \`QTY\` là số lượng coin đang nắm và \`DCA_BUDGET\` là số USDT tối đa dự định dành thêm cho DCA.
+
+Báo cáo \`/report\` và CLI cũng bổ sung \`portfolio_brain\` để xem chiến lược ưu tiên, trạng thái Grid, Darvas, Quant và khoản dự trữ. Khi không truyền thông tin vị thế thì DCA được để là \`null\`, không tự bịa số lượng đang nắm.
+
+### Sử dụng trực tiếp từ Python
+
+\`\`\`python
+from quant_okx.okx_client import OKXPublicClient
+from quant_okx.config import load_settings
+from quant_okx.portfolio_brain import evaluate_portfolio_brain
+
+settings = load_settings()
+client = OKXPublicClient(settings.base_url)
+candles = client.get_candles("BTC-USDT", "4H", 300, closed_only=True)
+
+plan = evaluate_portfolio_brain(
+    candles,
+    available_cash=500,
+    fee_rate=settings.fee_rate,
+    max_deploy_pct=0.50,
+    average_entry_price=95000,  # bỏ hai trường vị thế nếu chưa nắm BTC
+    current_quantity=0.002,
+    dca_budget_usdt=150,
+)
+
+print(plan["selected_strategy"])
+print(plan["quant"]["composite_score"])
+print(plan["darvas"]["status"])
+print(plan["grid"]["buy_rungs"])
+print(plan["dca"]["levels"] if plan["dca"] else None)
+\`\`\`
+
+### Những gì Rust trả về
+
+- \`quant\`: điểm tổng hợp, confidence, regime, risk gate và các yếu tố cấu thành.
+- \`darvas\`: biên trên/dưới hộp, trạng thái breakout, xác nhận khối lượng, mức vô hiệu và mục tiêu đo lường tham khảo.
+- \`grid\`: các rung mua, rung chốt lời tương ứng, vốn phân bổ và edge ước tính sau phí.
+- \`dca\`: số tầng mua, lượng ước tính, giá vốn giả định sau từng tầng và execution gate.
+- \`capital\`: hạn mức triển khai, ngân sách chiến lược chính, ngân sách DCA được phép, tổng vốn earmark và phần dự trữ.
+
+### Giới hạn quan trọng
+
+- Đây là bộ lập kế hoạch/backtest research, **không đặt lệnh OKX**. Không có API key giao dịch và không biết lệnh thật sẽ được khớp hay không.
+- Grid có rủi ro tích lũy coin khi giá phá đáy vùng; Darvas breakout có thể thất bại; DCA làm tăng mức phơi nhiễm khi thị trường tiếp tục giảm.
+- Grid rung là giá mô phỏng theo OHLCV; chưa mô phỏng hàng đợi limit, partial fill, maker/taker thật, spread, slippage, funding hay order book.
+- Chưa tự làm tròn theo \`tickSz\`, \`lotSz\`, \`minSz\` của từng instrument. Không sao chép các mức giá/lượng này thành lệnh thật khi chưa kiểm tra metadata OKX.
+- Dữ liệu vốn, giá vốn và số lượng hiện tại do người dùng nhập; chưa đồng bộ vị thế riêng tư trên tài khoản.
+- Confidence của Quant chưa phải xác suất thắng đã hiệu chỉnh. Ngưỡng và tỷ trọng là heuristic, chưa chứng minh có alpha.
+- Phải hoàn thành walk-forward, out-of-sample, stress test, mô phỏng phí/slippage, kiểm tra tồn kho Grid và OKX Demo Trading trước khi cân nhắc giao dịch tiền thật.
+
+### Kiểm thử bổ sung
+
+\`\`\`powershell
+python -m pytest tests/test_portfolio_brain.py -q
+cargo test --manifest-path rust/quant_engine/Cargo.toml
+\`\`\`

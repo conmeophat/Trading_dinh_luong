@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 ASSETS = ("BTC", "ETH", "SOL")
 FACTOR_WEIGHTS: dict[str, Decimal] = {
@@ -26,6 +26,11 @@ FACTOR_WEIGHTS: dict[str, Decimal] = {
     "FUNDAMENTALS": Decimal("10"),
     "CROSS_ASSET": Decimal("5"),
 }
+try:
+    _VIETNAM_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
+except ZoneInfoNotFoundError:  # Windows may not ship an IANA timezone database.
+    _VIETNAM_TZ = timezone(timedelta(hours=7), name="Asia/Ho_Chi_Minh")
+
 DEFAULT_STORE = Path("data/news_assessments.jsonl")
 DEFAULT_MAX_AGE_HOURS = 6
 SCORE_RE = re.compile(
@@ -313,12 +318,12 @@ def build_news_prompt(
     now: datetime | None = None,
 ) -> str:
     """Build a Vietnamese research prompt using the previous assessment timestamp."""
-    current = (now or datetime.now(ZoneInfo("Asia/Ho_Chi_Minh"))).astimezone(
-        ZoneInfo("Asia/Ho_Chi_Minh")
+    current = (now or datetime.now(_VIETNAM_TZ)).astimezone(
+        _VIETNAM_TZ
     )
     previous, skipped = load_latest_assessment(history_path)
     if previous:
-        since = _parse_datetime(previous["as_of"]).astimezone(ZoneInfo("Asia/Ho_Chi_Minh"))
+        since = _parse_datetime(previous["as_of"]).astimezone(_VIETNAM_TZ)
         if since >= current:
             since = current - timedelta(hours=72)
         previous_text = previous["as_of"]

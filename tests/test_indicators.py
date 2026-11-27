@@ -1,3 +1,5 @@
+from datetime import datetime, timedelta, timezone
+
 import pandas as pd
 
 from quant_okx.indicators import add_indicators
@@ -5,7 +7,9 @@ from quant_okx.indicators import add_indicators
 
 def sample_candles(count: int = 100) -> pd.DataFrame:
     close = [100 + index * 0.5 for index in range(count)]
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
     return pd.DataFrame({
+        "timestamp": [start + timedelta(hours=4 * index) for index in range(count)],
         "open": close,
         "high": [value + 1 for value in close],
         "low": [value - 1 for value in close],
@@ -14,7 +18,7 @@ def sample_candles(count: int = 100) -> pd.DataFrame:
     })
 
 
-def test_indicators_add_expected_columns():
+def test_indicators_add_expected_columns_using_rust():
     result = add_indicators(sample_candles())
     assert {"ema_fast", "ema_slow", "rsi", "atr"}.issubset(result.columns)
     assert pd.notna(result.iloc[-1]["ema_fast"])

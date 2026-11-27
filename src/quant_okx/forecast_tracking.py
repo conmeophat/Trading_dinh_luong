@@ -324,7 +324,8 @@ def evaluate_matured_forecasts(
         # predates the available history window; that would create look-ahead error.
         if target < pd.Timestamp(frame.iloc[0]["timestamp"]):
             continue
-        future = frame.loc[frame["timestamp"] >= target]\n        if future.empty:
+        future = frame.loc[frame["timestamp"] >= target]
+        if future.empty:
             continue
         candle = future.iloc[0]
         close = float(candle["close"])

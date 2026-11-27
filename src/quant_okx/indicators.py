@@ -17,7 +17,7 @@ def add_indicators(
     rsi_period: int = 14,
     atr_period: int = 14,
 ) -> pd.DataFrame:
-    """Return a copy with Rust-computed EMA, RSI and ATR columns.
+    """Return a copy with Rust-computed trend, momentum, volatility, volume-flow and structure indicators.
 
     The production engine currently standardizes these periods at EMA20/EMA50,
     RSI14 and ATR14 so the backtest and signal path use identical parameters.
@@ -34,8 +34,17 @@ def add_indicators(
     for key, column in (
         ("ema_fast", "ema_fast"),
         ("ema_slow", "ema_slow"),
+        ("ema200", "ema200"),
         ("rsi", "rsi"),
         ("atr", "atr"),
+        ("macd_hist", "macd_hist"),
+        ("adx14", "adx14"),
+        ("plus_di14", "plus_di14"),
+        ("minus_di14", "minus_di14"),
+        ("volume_ratio20", "volume_ratio20"),
+        ("obv_flow20", "obv_flow20"),
+        ("bb_position20", "bb_position20"),
+        ("structure_score20", "structure_score20"),
     ):
         frame[column] = pd.to_numeric(
             pd.Series([item[key] for item in values], index=frame.index),

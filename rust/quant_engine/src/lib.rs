@@ -1624,6 +1624,477 @@ fn plan_dca_json(candles_json: &str, config_json: &str) -> PyResult<String> {
         .map_err(|err| PyValueError::new_err(format!("Cannot serialize DCA plan: {err}")))
 }
 
+
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+struct PortfolioBrainConfig {
+    available_cash: String,
+    fee_rate: String,
+    max_deploy_pct: String,
+    grid_levels: usize,
+    darvas_lookback: usize,
+    average_entry_price: String,
+    current_quantity: String,
+    dca_budget_usdt: String,
+    min_order_usdt: String,
+    max_dca_levels: usize,
+}
+
+impl Default for PortfolioBrainConfig {
+    fn default() -> Self {
+        Self {
+            available_cash: "1000".to_string(),
+            fee_rate: "0.001".to_string(),
+            max_deploy_pct: "0.50".to_string(),
+            grid_levels: 5,
+            darvas_lookback: 20,
+            average_entry_price: "0".to_string(),
+            current_quantity: "0".to_string(),
+            dca_budget_usdt: "0".to_string(),
+            min_order_usdt: "10".to_string(),
+            max_dca_levels: 12,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct DarvasOutput {
+    status: String,
+    lookback_bars: usize,
+    box_high: Option<f64>,
+    box_low: Option<f64>,
+    breakout_up: bool,
+    breakout_down: bool,
+    volume_confirmed: bool,
+    trigger_price: Option<f64>,
+    invalidation_price: Option<f64>,
+    measured_target_price: Option<f64>,
+    allocated_budget_usdt: f64,
+    reason: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct GridRungOutput {
+    level: usize,
+    buy_price: f64,
+    take_profit_price: f64,
+    allocation_usdt: f64,
+    estimated_quantity_before_exchange_rounding: f64,
+    estimated_net_edge_after_fees_pct: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct GridPlanOutput {
+    status: String,
+    reason: String,
+    range_high: Option<f64>,
+    range_low: Option<f64>,
+    spacing_usdt: Option<f64>,
+    grid_budget_usdt: f64,
+    buy_rungs: Vec<GridRungOutput>,
+    sell_levels_above_market: Vec<f64>,
+    warning: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct PortfolioCapitalOutput {
+    available_cash_usdt: f64,
+    max_deploy_pct: f64,
+    deployment_cap_usdt: f64,
+    primary_strategy_budget_usdt: f64,
+    dca_budget_cap_usdt: f64,
+    dca_budget_planned_usdt: f64,
+    earmarked_budget_usdt: f64,
+    unallocated_reserve_usdt: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct PortfolioBrainOutput {
+    engine: String,
+    engine_version: String,
+    brain_version: String,
+    current_price: f64,
+    selected_strategy: String,
+    overall_gate: String,
+    decision_reason: String,
+    quant: QuantModelOutput,
+    darvas: DarvasOutput,
+    grid: GridPlanOutput,
+    dca: Option<DcaPlanOutput>,
+    capital: PortfolioCapitalOutput,
+    safety_notes: Vec<String>,
+}
+
+fn evaluate_portfolio_brain(
+    candles: Vec<Candle>,
+    config: PortfolioBrainConfig,
+) -> Result<PortfolioBrainOutput, String> {
+    if candles.len() < 60 {
+        return Err("Portfolio brain cần tối thiểu 60 nến đã đóng.".to_string());
+    }
+
+    let available_cash = dec(&config.available_cash, "available_cash")?;
+    let fee = dec(&config.fee_rate, "fee_rate")?;
+    let max_deploy_pct = dec(&config.max_deploy_pct, "max_deploy_pct")?;
+    let requested_dca_budget = dec(&config.dca_budget_usdt, "dca_budget_usdt")?;
+    let min_order = dec(&config.min_order_usdt, "min_order_usdt")?;
+    let average_entry = dec(&config.average_entry_price, "average_entry_price")?;
+    let current_quantity = dec(&config.current_quantity, "current_quantity")?;
+
+    if available_cash <= ZERO {
+        return Err("available_cash phải lớn hơn 0.".to_string());
+    }
+    if fee < ZERO || fee >= dec("0.1", "fee ceiling")? {
+        return Err("fee_rate phải nằm trong [0, 0.1).".to_string());
+    }
+    if max_deploy_pct <= ZERO || max_deploy_pct > dec("0.75", "deployment ceiling")? {
+        return Err("max_deploy_pct phải nằm trong (0, 0.75]; tối thiểu 25% tiền mặt được giữ ngoài ngân sách chiến lược.".to_string());
+    }
+    if config.grid_levels < 2 || config.grid_levels > 10 {
+        return Err("grid_levels phải nằm trong khoảng 2 đến 10.".to_string());
+    }
+    if config.darvas_lookback < 10 || config.darvas_lookback > 50 {
+        return Err("darvas_lookback phải nằm trong khoảng 10 đến 50.".to_string());
+    }
+    if config.max_dca_levels == 0 || config.max_dca_levels > 20 {
+        return Err("max_dca_levels phải nằm trong khoảng 1 đến 20.".to_string());
+    }
+    if min_order <= ZERO || requested_dca_budget < ZERO {
+        return Err("min_order_usdt phải dương và dca_budget_usdt không được âm.".to_string());
+    }
+    let dca_position_configured = average_entry > ZERO && current_quantity > ZERO;
+    if (average_entry > ZERO) != (current_quantity > ZERO) {
+        return Err("DCA cần nhập đồng thời cả average_entry_price và current_quantity; nếu chưa có vị thế, để cả hai bằng 0.".to_string());
+    }
+    if requested_dca_budget > ZERO && !dca_position_configured {
+        return Err("Chỉ nhập dca_budget_usdt khi đã khai báo giá vốn và số lượng vị thế hiện tại.".to_string());
+    }
+
+    let (_opens, highs, lows, closes) = parse_candles(&candles)?;
+    let volumes: Vec<f64> = candles.iter().map(|candle| {
+        candle.volume.as_deref()
+            .and_then(|raw| raw.parse::<f64>().ok())
+            .filter(|value| value.is_finite() && *value >= 0.0)
+            .unwrap_or(0.0)
+    }).collect();
+    let base = calculate_indicators(&highs, &lows, &closes);
+    let advanced = calculate_advanced_indicators(&highs, &lows, &closes, &volumes);
+    let last = closes.len() - 1;
+    let quant = evaluate_quant_model_at(last, &candles, &closes, &base, &advanced, dca_position_configured);
+    let current = closes[last];
+    let atr = base.atr[last].unwrap_or(current * 0.01);
+    let atr_pct = if current > 0.0 { atr / current * 100.0 } else { 100.0 };
+    let adx = advanced.adx14[last].unwrap_or(100.0);
+    let volume_ratio = advanced.volume_ratio20[last].unwrap_or(0.0);
+
+    // Darvas uses only the prior completed bars; the current bar can trigger a
+    // breakout but cannot expand the box used to validate that breakout.
+    let lookback = config.darvas_lookback;
+    let darvas = if last >= lookback {
+        let start = last - lookback;
+        let box_high = highs[start..last].iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let box_low = lows[start..last].iter().copied().fold(f64::INFINITY, f64::min);
+        let breakout_up = current > box_high;
+        let breakout_down = current < box_low;
+        let volume_confirmed = volume_ratio >= 1.20;
+        let confirmed_up = breakout_up
+            && volume_confirmed
+            && quant.composite_score >= 35.0
+            && quant.confidence_pct >= 55.0
+            && quant.regime == "bull_trend"
+            && atr_pct < 6.0;
+        let status = if confirmed_up {
+            "CONFIRMED_UP_BREAKOUT"
+        } else if breakout_up {
+            "UNCONFIRMED_UP_BREAKOUT"
+        } else if breakout_down {
+            "DOWNSIDE_BREAKDOWN"
+        } else {
+            "INSIDE_DARVAS_BOX"
+        };
+        let trigger = if breakout_up { Some(box_high) } else { None };
+        let invalidation = if confirmed_up {
+            Some((box_high - atr).max(box_low).min(current - atr * 0.1))
+        } else {
+            None
+        };
+        let target = invalidation.map(|stop| current + 2.0 * (current - stop).max(atr * 0.5));
+        let reason = if confirmed_up {
+            "Phá vỡ đỉnh hộp giá có xác nhận khối lượng và Quant; vẫn cần kiểm tra spread, slippage và rủi ro gap."
+        } else if breakout_up {
+            "Giá vượt hộp Darvas nhưng chưa đủ đồng thuận/khối lượng/xu hướng; không xem là tín hiệu mua đã xác nhận."
+        } else if breakout_down {
+            "Giá phá đáy hộp Darvas; Spot không mở vị thế short, ưu tiên bảo toàn vốn và đánh giá lại DCA."
+        } else {
+            "Giá vẫn nằm trong hộp Darvas; chờ phá vỡ có xác nhận thay vì đoán hướng."
+        };
+        DarvasOutput {
+            status: status.to_string(),
+            lookback_bars: lookback,
+            box_high: Some(box_high),
+            box_low: Some(box_low),
+            breakout_up,
+            breakout_down,
+            volume_confirmed,
+            trigger_price: trigger,
+            invalidation_price: invalidation,
+            measured_target_price: target,
+            allocated_budget_usdt: 0.0,
+            reason: reason.to_string(),
+        }
+    } else {
+        DarvasOutput {
+            status: "INSUFFICIENT_HISTORY".to_string(),
+            lookback_bars: lookback,
+            box_high: None,
+            box_low: None,
+            breakout_up: false,
+            breakout_down: false,
+            volume_confirmed: false,
+            trigger_price: None,
+            invalidation_price: None,
+            measured_target_price: None,
+            allocated_budget_usdt: 0.0,
+            reason: "Chưa đủ nến trước đó để dựng hộp Darvas.".to_string(),
+        }
+    };
+
+    let deployment_cap = available_cash * max_deploy_pct;
+    let range_regime = quant.regime == "range_or_transition"
+        || quant.regime == "warming_up_or_range";
+    let grid_eligible = range_regime
+        && !matches!(quant.regime.as_str(), "high_volatility" | "bear_trend")
+        && adx < 25.0
+        && atr_pct < 6.0
+        && quant.confidence_pct >= 45.0;
+    let grid_spacing = (atr * 1.20).max(current * (f64_from_dec(fee) * 2.0 + 0.003));
+    let grid_budget_candidate = if grid_eligible {
+        f64_from_dec(deployment_cap) * 0.60
+    } else {
+        0.0
+    };
+    let mut grid_rungs = Vec::new();
+    let mut sell_levels = Vec::new();
+    let mut range_high = None;
+    let mut range_low = None;
+    let mut grid_status = "BLOCKED_BY_MARKET_REGIME".to_string();
+    let mut grid_reason = "Grid chỉ được bật khi Quant nhận diện thị trường đi ngang, ADX dưới 25 và ATR không quá 6%.".to_string();
+    let mut grid_budget = 0.0;
+
+    if last >= lookback && grid_eligible {
+        let start = last - lookback;
+        let high = highs[start..last].iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let low = lows[start..last].iter().copied().fold(f64::INFINITY, f64::min);
+        range_high = Some(high);
+        range_low = Some(low);
+        let max_rungs_by_minimum = if min_order > ZERO {
+            (deployment_cap * dec("0.60", "grid allocation")? / min_order)
+                .floor().to_string().parse::<usize>().unwrap_or(0)
+        } else { 0 };
+        let rung_limit = config.grid_levels.min(max_rungs_by_minimum);
+        if high - low < grid_spacing * 2.0 || rung_limit == 0 {
+            grid_status = "NO_VALID_GRID_WIDTH_OR_BUDGET".to_string();
+            grid_reason = "Biên độ hộp hoặc ngân sách không đủ để tạo lưới có khoảng cách vượt phí và giá trị lệnh tối thiểu.".to_string();
+        } else {
+            let candidate_budget = grid_budget_candidate;
+            for level in 1..=config.grid_levels {
+                let buy = current - grid_spacing * level as f64;
+                let take_profit = buy + grid_spacing;
+                if buy > low && take_profit <= high && buy > 0.0 && grid_rungs.len() < rung_limit {
+                    let edge = (take_profit * (1.0 - f64_from_dec(fee))
+                        / (buy * (1.0 + f64_from_dec(fee))) - 1.0) * 100.0;
+                    if edge > 0.0 {
+                        grid_rungs.push((level, buy, take_profit, edge));
+                    }
+                }
+                let sell = current + grid_spacing * level as f64;
+                if sell < high {
+                    sell_levels.push(sell);
+                }
+            }
+            if grid_rungs.is_empty() {
+                grid_status = "NO_BUY_RUNG_INSIDE_RANGE".to_string();
+                grid_reason = "Không còn mức mua hợp lệ bên dưới giá hiện tại trong hộp giá.".to_string();
+            } else {
+                grid_budget = candidate_budget;
+                let allocation = grid_budget / grid_rungs.len() as f64;
+                let mut outputs = Vec::with_capacity(grid_rungs.len());
+                for (level, buy, take_profit, edge) in grid_rungs {
+                    let quantity = allocation / (buy * (1.0 + f64_from_dec(fee)));
+                    outputs.push(GridRungOutput {
+                        level,
+                        buy_price: buy,
+                        take_profit_price: take_profit,
+                        allocation_usdt: allocation,
+                        estimated_quantity_before_exchange_rounding: quantity,
+                        estimated_net_edge_after_fees_pct: edge,
+                    });
+                }
+                grid_rungs = Vec::new();
+                grid_status = "ACTIVE_RESEARCH_GRID".to_string();
+                grid_reason = "Grid chỉ mô phỏng các rung mua thấp hơn giá và chốt lời ở rung kế tiếp; cần có tài sản cơ sở/khớp lệnh thực tế trước khi bán.".to_string();
+                let grid_output = GridPlanOutput {
+                    status: grid_status,
+                    reason: grid_reason,
+                    range_high,
+                    range_low,
+                    spacing_usdt: Some(grid_spacing),
+                    grid_budget_usdt: grid_budget,
+                    buy_rungs: outputs,
+                    sell_levels_above_market: sell_levels,
+                    warning: "Grid có rủi ro tích lũy tồn kho khi giá phá xuống khỏi vùng. Các mức chỉ là mô phỏng; phí maker/taker, spread, slippage, tickSz và lotSz chưa được xác minh.".to_string(),
+                };
+                let confirmed_breakout = darvas.status == "CONFIRMED_UP_BREAKOUT";
+                let mut primary_budget = grid_budget;
+                let mut decision = "GRID_RANGE_MARKET";
+                let mut gate = "RESEARCH_GRID_ONLY";
+                let mut reason = "Quant xếp thị trường vào vùng đi ngang; Grid là lớp chính, DCA chỉ là lớp phụ nếu có vị thế và còn ngân sách.".to_string();
+                if confirmed_breakout {
+                    primary_budget = 0.0;
+                    decision = "DARVAS_BREAKOUT_WITH_QUANT_CONFIRMATION";
+                    gate = "BREAKOUT_REVIEW_REQUIRED";
+                    reason = "Darvas breakout đã xác nhận; dừng đề xuất grid mới và ưu tiên kiểm tra breakout theo Quant.".to_string();
+                }
+                return finalize_portfolio_brain(
+                    candles, config, quant, darvas, grid_output, deployment_cap,
+                    primary_budget, decision, gate, reason, fee,
+                    average_entry, current_quantity, requested_dca_budget, min_order,
+                );
+            }
+        }
+    }
+
+    // Directional regimes turn the grid off. Darvas has priority when a
+    // confirmed breakout exists; otherwise a Quant BUY can be considered.
+    let confirmed_breakout = darvas.status == "CONFIRMED_UP_BREAKOUT";
+    let (selected_strategy, overall_gate, decision_reason, primary_budget) =
+        if quant.regime == "high_volatility" {
+            ("DEFENSIVE_NO_NEW_ORDERS", "BLOCK_NEW_ORDERS_HIGH_VOLATILITY",
+             "ATR quá cao; tạm khóa Grid và các đề xuất mua mới.", 0.0)
+        } else if quant.regime == "bear_trend" {
+            ("DEFENSIVE_WAIT_FOR_TREND", "BLOCK_NEW_ORDERS_DOWNTREND",
+             "Xu hướng giảm; không mở Grid bắt đáy. DCA nếu có chỉ là kế hoạch chờ xác nhận.", 0.0)
+        } else if confirmed_breakout {
+            ("DARVAS_BREAKOUT_WITH_QUANT_CONFIRMATION", "BREAKOUT_REVIEW_REQUIRED",
+             "Darvas breakout được xác nhận bởi khối lượng và Quant; chờ kiểm tra rủi ro trước khi hành động.",
+             f64_from_dec(deployment_cap) * 0.60)
+        } else if quant.regime == "bull_trend" && quant.action == "BUY" {
+            ("QUANT_TREND_FOLLOWING", "QUANT_ENTRY_REVIEW_REQUIRED",
+             "Quant xác nhận xu hướng tăng; Darvas chưa xác nhận breakout mới.", f64_from_dec(deployment_cap) * 0.60)
+        } else {
+            ("WAIT_FOR_CONFIRMATION", "NO_STRATEGY_ENTRY",
+             "Chưa có breakout hoặc tín hiệu xu hướng đủ điều kiện; giữ phần lớn vốn ở trạng thái dự trữ.", 0.0)
+        };
+
+    darvas.allocated_budget_usdt = if confirmed_breakout { primary_budget } else { 0.0 };
+    let grid_output = GridPlanOutput {
+        status: grid_status,
+        reason: grid_reason,
+        range_high,
+        range_low,
+        spacing_usdt: if grid_spacing.is_finite() { Some(grid_spacing) } else { None },
+        grid_budget_usdt: grid_budget,
+        buy_rungs: Vec::new(),
+        sell_levels_above_market: Vec::new(),
+        warning: "Grid đang bị tắt vì chế độ thị trường không phù hợp hoặc chưa đủ dữ liệu. Không sử dụng lưới trung bình giá trong downtrend/high volatility.".to_string(),
+    };
+
+    finalize_portfolio_brain(
+        candles, config, quant, darvas, grid_output, deployment_cap,
+        primary_budget, selected_strategy, overall_gate, decision_reason, fee,
+        average_entry, current_quantity, requested_dca_budget, min_order,
+    )
+}
+
+fn finalize_portfolio_brain(
+    candles: Vec<Candle>,
+    config: PortfolioBrainConfig,
+    quant: QuantModelOutput,
+    darvas: DarvasOutput,
+    grid: GridPlanOutput,
+    deployment_cap: Decimal,
+    primary_budget: f64,
+    selected_strategy: &str,
+    overall_gate: &str,
+    decision_reason: &str,
+    fee: Decimal,
+    average_entry: Decimal,
+    current_quantity: Decimal,
+    requested_dca_budget: Decimal,
+    min_order: Decimal,
+) -> Result<PortfolioBrainOutput, String> {
+    let deploy = f64_from_dec(deployment_cap);
+    let dca_capacity = (deploy - primary_budget).max(0.0);
+    let effective_dca_budget = f64_from_dec(requested_dca_budget).min(dca_capacity);
+    let dca = if average_entry > ZERO && current_quantity > ZERO && effective_dca_budget >= f64_from_dec(min_order) {
+        let dca_config = DcaConfig {
+            average_entry_price: average_entry.to_string(),
+            current_quantity: current_quantity.to_string(),
+            budget_usdt: effective_dca_budget.to_string(),
+            fee_rate: fee.to_string(),
+            min_order_usdt: min_order.to_string(),
+            max_levels: config.max_dca_levels,
+        };
+        Some(plan_dca(candles.clone(), dca_config)?)
+    } else {
+        None
+    };
+    let dca_planned = dca.as_ref().map(|plan| plan.planned_budget_usdt).unwrap_or(0.0);
+    let earmarked = (primary_budget + dca_planned).min(deploy);
+    let cash = f64_from_dec(dec(&config.available_cash, "available_cash")?);
+    let reserve = (cash - earmarked).max(0.0);
+    let current_price = candles.last()
+        .and_then(|candle| candle.close.parse::<f64>().ok())
+        .ok_or_else(|| "Không đọc được giá đóng cửa cuối cùng.".to_string())?;
+    let mut safety_notes = vec![
+        "Đây là bộ điều phối nghiên cứu; không gửi lệnh và không đọc số dư/vị thế riêng tư OKX.".to_string(),
+        "Grid, Darvas và DCA đều có thể chịu thua lỗ; không có chiến lược nào bảo đảm lợi nhuận.".to_string(),
+        "Tổng ngân sách được giới hạn bởi max_deploy_pct; phần còn lại giữ làm dự trữ.".to_string(),
+        "Cần kiểm tra tickSz, lotSz, minSz, phí thực tế, spread, slippage và thanh khoản trước mọi lệnh.".to_string(),
+    ];
+    if let Some(plan) = &dca {
+        if plan.execution_gate != "MANUAL_REVIEW_ONLY" {
+            safety_notes.push(format!("DCA đang bị cổng an toàn chặn: {}.", plan.execution_gate));
+        }
+    }
+    Ok(PortfolioBrainOutput {
+        engine: "rust".to_string(),
+        engine_version: env!("CARGO_PKG_VERSION").to_string(),
+        brain_version: "hybrid_grid_darvas_dca_quant_v1".to_string(),
+        current_price,
+        selected_strategy: selected_strategy.to_string(),
+        overall_gate: overall_gate.to_string(),
+        decision_reason: decision_reason.to_string(),
+        quant,
+        darvas,
+        grid,
+        dca,
+        capital: PortfolioCapitalOutput {
+            available_cash_usdt: cash,
+            max_deploy_pct: f64_from_dec(dec(&config.max_deploy_pct, "max_deploy_pct")?),
+            deployment_cap_usdt: deploy,
+            primary_strategy_budget_usdt: primary_budget,
+            dca_budget_cap_usdt: dca_capacity,
+            dca_budget_planned_usdt: dca_planned,
+            earmarked_budget_usdt: earmarked,
+            unallocated_reserve_usdt: reserve,
+        },
+        safety_notes,
+    })
+}
+
+#[pyfunction]
+fn portfolio_brain_json(candles_json: &str, config_json: &str) -> PyResult<String> {
+    let candles: Vec<Candle> = serde_json::from_str(candles_json)
+        .map_err(|err| PyValueError::new_err(format!("Invalid portfolio candles JSON: {err}")))?;
+    let config: PortfolioBrainConfig = serde_json::from_str(config_json)
+        .map_err(|err| PyValueError::new_err(format!("Invalid portfolio config JSON: {err}")))?;
+    let result = evaluate_portfolio_brain(candles, config).map_err(PyValueError::new_err)?;
+    serde_json::to_string(&result)
+        .map_err(|err| PyValueError::new_err(format!("Cannot serialize portfolio brain: {err}")))
+}
+
 #[pyfunction]
 fn engine_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
@@ -1638,6 +2109,7 @@ fn _rust_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(minimum_exit_price_py, m)?)?;
     m.add_function(wrap_pyfunction!(exit_is_allowed_py, m)?)?;
     m.add_function(wrap_pyfunction!(plan_dca_json, m)?)?;
+    m.add_function(wrap_pyfunction!(portfolio_brain_json, m)?)?;
     m.add_function(wrap_pyfunction!(engine_version, m)?)?;
     Ok(())
 }

@@ -46,9 +46,8 @@ def analyze_account_portfolio(
     if not 0 < max_asset_pct <= 0.50:
         raise ValueError("max_asset_pct phải nằm trong (0, 0.50].")
 
-    instruments = tuple(pair for pair in ALLOWED_INSTRUMENTS if pair in settings.instruments)
-    if not instruments:
-        instruments = ALLOWED_INSTRUMENTS
+    # The account allocator always compares all three supported spot assets.
+    instruments = ALLOWED_INSTRUMENTS
 
     client = OKXPublicClient(settings.base_url)
     market_candidates: list[dict[str, Any]] = []

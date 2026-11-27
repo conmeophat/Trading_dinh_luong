@@ -34,6 +34,17 @@ class BacktestResult:
     blocked_below_target_sell_count: int
     min_net_profit_pct: float
     daily_return_target_pct: float
+    daily_return_target_step_pct: float
+    weekly_return_target_pct: float
+    weekly_observation_weeks: int
+    weekly_target_weeks_met: int
+    weekly_target_hit_rate_pct: float
+    best_weekly_return_pct: float | None
+    worst_weekly_return_pct: float | None
+    daily_performance: list[dict]
+    weekly_performance: list[dict]
+    assumed_additional_latency_ms: int
+    report_timezone: str
     daily_observation_days: int
     daily_target_days_met: int
     daily_target_hit_rate_pct: float
@@ -95,6 +106,9 @@ def analyze_with_rust(
     atr_sizing_multiple: float = 2.0,
     min_net_profit_pct: float = 1.5,
     daily_return_target_pct: float = 1.5,
+    daily_return_target_step_pct: float = 0.5,
+    weekly_return_target_pct: float = 20.0,
+    assumed_additional_latency_ms: int = 0,
 ) -> dict:
     """Run the complete quant decision and backtest path in Rust."""
     config = {
@@ -105,6 +119,9 @@ def analyze_with_rust(
         "atr_sizing_multiple": str(atr_sizing_multiple),
         "min_net_profit_pct": str(min_net_profit_pct),
         "daily_return_target_pct": str(daily_return_target_pct),
+        "daily_return_target_step_pct": str(daily_return_target_step_pct),
+        "weekly_return_target_pct": str(weekly_return_target_pct),
+        "assumed_additional_latency_ms": int(assumed_additional_latency_ms),
     }
     raw = _rust_engine.analyze_candles(
         _serialize_candles(candles),
@@ -122,6 +139,9 @@ def run_backtest(
     atr_sizing_multiple: float = 2.0,
     min_net_profit_pct: float = 1.5,
     daily_return_target_pct: float = 1.5,
+    daily_return_target_step_pct: float = 0.5,
+    weekly_return_target_pct: float = 20.0,
+    assumed_additional_latency_ms: int = 0,
 ) -> BacktestResult:
     report = analyze_with_rust(
         candles,
@@ -132,6 +152,9 @@ def run_backtest(
         atr_sizing_multiple=atr_sizing_multiple,
         min_net_profit_pct=min_net_profit_pct,
         daily_return_target_pct=daily_return_target_pct,
+        daily_return_target_step_pct=daily_return_target_step_pct,
+        weekly_return_target_pct=weekly_return_target_pct,
+        assumed_additional_latency_ms=assumed_additional_latency_ms,
     )
     backtest = dict(report["backtest"])
     backtest["engine"] = report["engine"]

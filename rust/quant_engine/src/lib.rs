@@ -1791,7 +1791,7 @@ fn evaluate_portfolio_brain(
     // Darvas uses only the prior completed bars; the current bar can trigger a
     // breakout but cannot expand the box used to validate that breakout.
     let lookback = config.darvas_lookback;
-    let darvas = if last >= lookback {
+    let mut darvas = if last >= lookback {
         let start = last - lookback;
         let box_high = highs[start..last].iter().copied().fold(f64::NEG_INFINITY, f64::max);
         let box_low = lows[start..last].iter().copied().fold(f64::INFINITY, f64::min);
@@ -1931,7 +1931,6 @@ fn evaluate_portfolio_brain(
                         estimated_net_edge_after_fees_pct: edge,
                     });
                 }
-                grid_rungs = Vec::new();
                 grid_status = "ACTIVE_RESEARCH_GRID".to_string();
                 grid_reason = "Grid chỉ mô phỏng các rung mua thấp hơn giá và chốt lời ở rung kế tiếp; cần có tài sản cơ sở/khớp lệnh thực tế trước khi bán.".to_string();
                 let grid_output = GridPlanOutput {

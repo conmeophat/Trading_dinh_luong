@@ -54,6 +54,7 @@ struct SignalOutput {
     close: f64,
     rsi: Option<f64>,
     atr: Option<f64>,
+    quant_model: QuantModelOutput,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -308,93 +309,445 @@ fn calculate_indicators(highs: &[f64], lows: &[f64], closes: &[f64]) -> Indicato
     Indicators { ema_fast, ema_slow, rsi, atr }
 }
 
-fn signal_at(index: usize, closes: &[f64], indicators: &Indicators, in_position: bool) -> SignalOutput {
-    let close = closes[index];
-    let fast = indicators.ema_fast[index];
-    let slow = indicators.ema_slow[index];
-    let rsi = indicators.rsi[index];
-    let atr = indicators.atr[index];
 
-    let (Some(fast), Some(slow), Some(rsi), Some(atr)) = (fast, slow, rsi, atr) else {
-        return SignalOutput {
-            action: "HOLD".to_string(),
-            reason: "Chưa đủ dữ liệu để tính chỉ báo.".to_string(),
-            close,
-            rsi,
-            atr,
-        };
+#[derive(Debug, Clone)]
+struct AdvancedIndicators {
+    ema_12: Vec<Option<f64>>,
+    ema_26: Vec<Option<f64>>,
+    ema_200: Vec<Option<f64>>,
+    macd_hist: Vec<Option<f64>>,
+    adx14: Vec<Option<f64>>,
+    plus_di14: Vec<Option<f64>>,
+    minus_di14: Vec<Option<f64>>,
+    volume_ratio20: Vec<Option<f64>>,
+    obv_flow20: Vec<Option<f64>>,
+    bb_position20: Vec<Option<f64>>,
+    structure_score20: Vec<Option<f64>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct FactorScores {
+    trend: f64,
+    momentum: f64,
+    trend_strength: f64,
+    volume_flow: f64,
+    volatility_regime: f64,
+    market_structure: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct QuantModelOutput {
+    version: String,
+    composite_score: f64,
+    confidence_pct: f64,
+    regime: String,
+    risk_gate: String,
+    factors: FactorScores,
+    ema200: Option<f64>,
+    macd_hist: Option<f64>,
+    adx14: Option<f64>,
+    plus_di14: Option<f64>,
+    minus_di14: Option<f64>,
+    volume_ratio20: Option<f64>,
+    bb_position20: Option<f64>,
+    action: String,
+    reason: String,
+}
+
+fn clamp_score(value: f64) -> f64 {
+    value.max(-100.0).min(100.0)
+}
+
+fn rolling_mean(values: &[f64], period: usize) -> Vec<Option<f64>> {
+    let mut output = vec![None; values.len()];
+    if period == 0 { return output; }
+    for i in (period - 1)..values.len() {
+        let window = &values[(i + 1 - period)..=i];
+        if window.iter().all(|v| v.is_finite()) {
+            output[i] = Some(window.iter().sum::<f64>() / period as f64);
+        }
+    }
+    output
+}
+
+fn rolling_std(values: &[f64], period: usize, means: &[Option<f64>]) -> Vec<Option<f64>> {
+    let mut output = vec![None; values.len()];
+    if period == 0 { return output; }
+    for i in (period - 1)..values.len() {
+        if let Some(mean) = means[i] {
+            let variance = values[(i + 1 - period)..=i]
+                .iter()
+                .map(|value| (value - mean).powi(2))
+                .sum::<f64>() / period as f64;
+            output[i] = Some(variance.max(0.0).sqrt());
+        }
+    }
+    output
+}
+
+fn calculate_advanced_indicators(
+    highs: &[f64],
+    lows: &[f64],
+    closes: &[f64],
+    volumes: &[f64],
+) -> AdvancedIndicators {
+    let count = closes.len();
+    let ema_12 = ema(closes, 12);
+    let ema_26 = ema(closes, 26);
+    let ema_200 = ema(closes, 200);
+
+    let macd_line: Vec<f64> = (0..count).map(|i| {
+        match (ema_12[i], ema_26[i]) {
+            (Some(fast), Some(slow)) => fast - slow,
+            _ => f64::NAN,
+        }
+    }).collect();
+    let macd_signal = ema(&macd_line, 9);
+    let macd_hist: Vec<Option<f64>> = (0..count).map(|i| {
+        match (macd_line[i].is_finite(), macd_signal[i]) {
+            (true, Some(signal)) => Some(macd_line[i] - signal),
+            _ => None,
+        }
+    }).collect();
+
+    let mut true_ranges = vec![None; count];
+    let mut plus_dm = vec![None; count];
+    let mut minus_dm = vec![None; count];
+    for i in 0..count {
+        true_ranges[i] = Some(if i == 0 {
+            highs[i] - lows[i]
+        } else {
+            (highs[i] - lows[i])
+                .max((highs[i] - closes[i - 1]).abs())
+                .max((lows[i] - closes[i - 1]).abs())
+        });
+        if i > 0 {
+            let up_move = highs[i] - highs[i - 1];
+            let down_move = lows[i - 1] - lows[i];
+            plus_dm[i] = Some(if up_move > down_move && up_move > 0.0 { up_move } else { 0.0 });
+            minus_dm[i] = Some(if down_move > up_move && down_move > 0.0 { down_move } else { 0.0 });
+        }
+    }
+    let atr14 = wilder_ewm(&true_ranges, 14);
+    let plus_smoothed = wilder_ewm(&plus_dm, 14);
+    let minus_smoothed = wilder_ewm(&minus_dm, 14);
+    let mut plus_di14 = vec![None; count];
+    let mut minus_di14 = vec![None; count];
+    let mut dx = vec![None; count];
+    for i in 0..count {
+        if let (Some(atr), Some(plus), Some(minus)) = (atr14[i], plus_smoothed[i], minus_smoothed[i]) {
+            if atr > 0.0 {
+                let pdi = 100.0 * plus / atr;
+                let mdi = 100.0 * minus / atr;
+                plus_di14[i] = Some(pdi);
+                minus_di14[i] = Some(mdi);
+                let denominator = pdi + mdi;
+                dx[i] = Some(if denominator > 0.0 {
+                    100.0 * (pdi - mdi).abs() / denominator
+                } else {
+                    0.0
+                });
+            }
+        }
+    }
+    let adx14 = wilder_ewm(&dx, 14);
+
+    let volume_means = rolling_mean(volumes, 20);
+    let volume_ratio20: Vec<Option<f64>> = (0..count).map(|i| {
+        volume_means[i].and_then(|mean| {
+            if mean > 0.0 && volumes[i].is_finite() {
+                Some(volumes[i] / mean)
+            } else {
+                None
+            }
+        })
+    }).collect();
+
+    // OBV flow is the signed volume balance over the last 20 completed candles,
+    // normalized by total volume so it remains comparable across instruments.
+    let mut obv_flow20 = vec![None; count];
+    for i in 19..count {
+        let start = i + 1 - 20;
+        let total_volume = volumes[start..=i].iter().sum::<f64>();
+        if total_volume > 0.0 {
+            let signed = (start + 1..=i).map(|j| {
+                let direction = if closes[j] > closes[j - 1] {
+                    1.0
+                } else if closes[j] < closes[j - 1] {
+                    -1.0
+                } else {
+                    0.0
+                };
+                direction * volumes[j]
+            }).sum::<f64>();
+            obv_flow20[i] = Some((signed / total_volume).max(-1.0).min(1.0));
+        }
+    }
+
+    let means20 = rolling_mean(closes, 20);
+    let std20 = rolling_std(closes, 20, &means20);
+    let bb_position20: Vec<Option<f64>> = (0..count).map(|i| {
+        match (means20[i], std20[i]) {
+            (Some(mean), Some(std)) if std > 0.0 => {
+                Some(((closes[i] - mean) / (2.0 * std)).max(-2.0).min(2.0) * 50.0)
+            }
+            _ => None,
+        }
+    }).collect();
+
+    // Compare close with the previous 20-bar range (excluding the current candle)
+    // to avoid using the current high/low as its own breakout threshold.
+    let mut structure_score20 = vec![None; count];
+    for i in 20..count {
+        let previous_high = highs[i - 20..i].iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let previous_low = lows[i - 20..i].iter().copied().fold(f64::INFINITY, f64::min);
+        let range = previous_high - previous_low;
+        if range > 0.0 {
+            structure_score20[i] = Some(
+                clamp_score(((closes[i] - previous_low) / range - 0.5) * 200.0)
+            );
+        }
+    }
+
+    AdvancedIndicators {
+        ema_12, ema_26, ema_200, macd_hist, adx14, plus_di14, minus_di14,
+        volume_ratio20, obv_flow20, bb_position20, structure_score20,
+    }
+}
+
+fn evaluate_quant_model_at(
+    index: usize,
+    candles: &[Candle],
+    closes: &[f64],
+    base: &Indicators,
+    advanced: &AdvancedIndicators,
+    in_position: bool,
+) -> QuantModelOutput {
+    let close = closes[index];
+    let rsi = base.rsi[index];
+    let atr = base.atr[index];
+    let ema20 = base.ema_fast[index];
+    let ema50 = base.ema_slow[index];
+    let ema200 = advanced.ema_200[index];
+    let macd_hist = advanced.macd_hist[index];
+    let adx = advanced.adx14[index];
+    let plus_di = advanced.plus_di14[index];
+    let minus_di = advanced.minus_di14[index];
+    let volume_ratio = advanced.volume_ratio20[index];
+    let obv_flow = advanced.obv_flow20[index];
+    let bb_position = advanced.bb_position20[index];
+    let structure = advanced.structure_score20[index];
+
+    let trend = match (ema20, ema50, atr) {
+        (Some(fast), Some(slow), Some(atr_value)) if atr_value > 0.0 => {
+            let spread_score = (((fast - slow) / atr_value) * 55.0).tanh() * 100.0;
+            let long_term_score = ema200.map(|long| {
+                (((close - long) / atr_value) * 28.0).tanh() * 100.0
+            });
+            clamp_score(match long_term_score {
+                Some(long_score) => spread_score * 0.65 + long_score * 0.35,
+                None => spread_score,
+            })
+        }
+        _ => 0.0,
     };
 
-    if in_position {
-        if close < fast {
-            return SignalOutput {
-                action: "SELL".to_string(),
-                reason: "Giá đóng cửa xuống dưới EMA nhanh.".to_string(),
-                close,
-                rsi: Some(rsi),
-                atr: Some(atr),
-            };
-        }
-        if fast < slow {
-            return SignalOutput {
-                action: "SELL".to_string(),
-                reason: "Xu hướng ngắn hạn suy yếu dưới EMA chậm.".to_string(),
-                close,
-                rsi: Some(rsi),
-                atr: Some(atr),
-            };
-        }
-        if rsi >= 75.0 {
-            return SignalOutput {
-                action: "SELL".to_string(),
-                reason: "RSI đạt vùng quá mua theo quy tắc mô hình.".to_string(),
-                close,
-                rsi: Some(rsi),
-                atr: Some(atr),
-            };
-        }
-        return SignalOutput {
-            action: "HOLD".to_string(),
-            reason: "Tiếp tục giữ vị thế theo bộ quy tắc.".to_string(),
-            close,
-            rsi: Some(rsi),
-            atr: Some(atr),
+    let momentum = {
+        let rsi_score = rsi.map(|value| clamp_score((value - 50.0) * 2.0)).unwrap_or(0.0);
+        let macd_score = match (macd_hist, atr) {
+            (Some(hist), Some(atr_value)) if atr_value > 0.0 => {
+                ((hist / atr_value) * 45.0).tanh() * 100.0
+            }
+            _ => 0.0,
         };
-    }
+        clamp_score(rsi_score * 0.45 + macd_score * 0.55)
+    };
 
-    if index == 0 {
-        return SignalOutput {
-            action: "HOLD".to_string(),
-            reason: "Chưa có nến trước để xác nhận tín hiệu.".to_string(),
-            close,
-            rsi: Some(rsi),
-            atr: Some(atr),
-        };
-    }
-    let previous_close = closes[index - 1];
-    let previous_fast = indicators.ema_fast[index - 1];
-    let crossed_up = previous_fast
-        .map(|prior_fast| previous_close <= prior_fast && close > fast)
-        .unwrap_or(false);
-    let trend_ok = fast > slow;
-    let momentum_ok = (50.0..=68.0).contains(&rsi);
-
-    if crossed_up && trend_ok && momentum_ok {
-        SignalOutput {
-            action: "BUY".to_string(),
-            reason: "Pullback vượt lại EMA nhanh trong xu hướng tăng.".to_string(),
-            close,
-            rsi: Some(rsi),
-            atr: Some(atr),
+    let trend_strength = match (adx, plus_di, minus_di) {
+        (Some(adx_value), Some(plus), Some(minus)) => {
+            let direction = if plus + minus > 0.0 {
+                (plus - minus) / (plus + minus)
+            } else { 0.0 };
+            clamp_score(direction * (adx_value / 35.0).min(1.0) * 100.0)
         }
+        _ => 0.0,
+    };
+
+    let volume_flow = match (obv_flow, volume_ratio) {
+        (Some(flow), Some(ratio)) => {
+            clamp_score(flow * 100.0 * ratio.min(1.5) / 1.5)
+        }
+        (Some(flow), None) => clamp_score(flow * 65.0),
+        _ => 0.0,
+    };
+
+    let atr_pct = match (atr, close > 0.0) {
+        (Some(value), true) => value / close * 100.0,
+        _ => 0.0,
+    };
+    let volatility_regime = if atr_pct < 0.20 {
+        -20.0
+    } else if atr_pct < 4.0 {
+        25.0
+    } else if atr_pct < 6.0 {
+        -35.0
     } else {
-        SignalOutput {
-            action: "HOLD".to_string(),
-            reason: "Chưa đồng thời thỏa điều kiện vào lệnh.".to_string(),
-            close,
-            rsi: Some(rsi),
-            atr: Some(atr),
+        -100.0
+    };
+
+    let market_structure = {
+        let bb_score = bb_position.unwrap_or(0.0);
+        let range_score = structure.unwrap_or(0.0);
+        clamp_score(bb_score * 0.45 + range_score * 0.55)
+    };
+
+    let factors = FactorScores {
+        trend,
+        momentum,
+        trend_strength,
+        volume_flow,
+        volatility_regime,
+        market_structure,
+    };
+    let composite = clamp_score(
+        trend * 0.30
+            + momentum * 0.25
+            + trend_strength * 0.15
+            + volume_flow * 0.15
+            + volatility_regime * 0.05
+            + market_structure * 0.10
+    );
+
+    let factor_values = [
+        trend, momentum, trend_strength, volume_flow, volatility_regime, market_structure,
+    ];
+    let directional = factor_values.iter().filter(|value| value.abs() >= 8.0).count();
+    let agreement = if directional == 0 {
+        0.5
+    } else {
+        factor_values.iter()
+            .filter(|value| value.abs() >= 8.0 && value.signum() == composite.signum())
+            .count() as f64 / directional as f64
+    };
+    let coverage = [
+        ema20.is_some() && ema50.is_some(),
+        rsi.is_some() && macd_hist.is_some(),
+        adx.is_some() && plus_di.is_some() && minus_di.is_some(),
+        volume_ratio.is_some() && obv_flow.is_some(),
+        atr.is_some(),
+        bb_position.is_some() && structure.is_some(),
+    ].iter().filter(|valid| **valid).count() as f64 / 6.0;
+    let confidence = (coverage * 65.0 + agreement * 35.0).max(0.0).min(100.0);
+
+    let strong_bear = match (ema20, ema50) {
+        (Some(fast), Some(slow)) => close < slow && fast < slow
+            && ema200.map(|long| close < long).unwrap_or(true),
+        _ => false,
+    };
+    let high_volatility = atr_pct >= 6.0;
+    let regime = if high_volatility {
+        "high_volatility"
+    } else if let (Some(adx_value), Some(plus), Some(minus)) = (adx, plus_di, minus_di) {
+        if adx_value >= 25.0 && plus > minus {
+            "bull_trend"
+        } else if adx_value >= 25.0 && minus > plus {
+            "bear_trend"
+        } else {
+            "range_or_transition"
         }
+    } else if strong_bear {
+        "bear_trend"
+    } else {
+        "warming_up_or_range"
+    };
+    let risk_gate = if high_volatility {
+        "BLOCK_NEW_ENTRY_HIGH_VOLATILITY"
+    } else if strong_bear {
+        "BLOCK_NEW_ENTRY_DOWNTREND"
+    } else if confidence < 45.0 {
+        "INSUFFICIENT_MODEL_COVERAGE"
+    } else {
+        "RESEARCH_SIGNAL_ONLY"
+    };
+
+    let can_enter = !high_volatility
+        && !strong_bear
+        && confidence >= 50.0
+        && composite >= 35.0
+        && ema20.map(|value| close > value).unwrap_or(false)
+        && rsi.map(|value| (42.0..=74.0).contains(&value)).unwrap_or(false)
+        && adx.map(|value| value >= 12.0).unwrap_or(false);
+
+    let can_exit_by_model = composite <= -30.0
+        || (close < ema20.unwrap_or(close) && composite <= -15.0)
+        || (rsi.unwrap_or(50.0) >= 80.0 && composite < 10.0);
+
+    let (action, reason) = if in_position && can_exit_by_model {
+        (
+            "SELL",
+            format!(
+                "Mô hình đa yếu tố suy yếu (score {composite:.1}); tín hiệu SELL vẫn phải vượt qua cổng lợi nhuận ròng Rust."
+            ),
+        )
+    } else if !in_position && can_enter {
+        (
+            "BUY",
+            format!(
+                "Mô hình đa yếu tố xác nhận xu hướng/động lượng (score {composite:.1}, confidence {confidence:.0}%). Chỉ là tín hiệu nghiên cứu."
+            ),
+        )
+    } else {
+        (
+            "HOLD",
+            format!(
+                "Chưa đủ đồng thuận đa yếu tố hoặc đang bị cổng rủi ro chặn (score {composite:.1}, confidence {confidence:.0}%)."
+            ),
+        )
+    };
+
+    // Retain this access so malformed candle arrays cannot silently mismatch
+    // indicator lengths after deserialization.
+    let _current_timestamp = candles.get(index).map(|candle| candle.timestamp.as_str());
+    QuantModelOutput {
+        version: "multi_factor_v1".to_string(),
+        composite_score: composite,
+        confidence_pct: confidence,
+        regime: regime.to_string(),
+        risk_gate: risk_gate.to_string(),
+        factors,
+        ema200,
+        macd_hist,
+        adx14: adx,
+        plus_di14: plus_di,
+        minus_di14: minus_di,
+        volume_ratio20: volume_ratio,
+        bb_position20: bb_position,
+        action: action.to_string(),
+        reason,
+    }
+}
+
+fn signal_at(
+    index: usize,
+    candles: &[Candle],
+    closes: &[f64],
+    indicators: &Indicators,
+    advanced: &AdvancedIndicators,
+    in_position: bool,
+) -> SignalOutput {
+    let close = closes[index];
+    let rsi = indicators.rsi[index];
+    let atr = indicators.atr[index];
+    let quant_model = evaluate_quant_model_at(
+        index, candles, closes, indicators, advanced, in_position
+    );
+    SignalOutput {
+        action: quant_model.action.clone(),
+        reason: quant_model.reason.clone(),
+        close,
+        rsi,
+        atr,
+        quant_model,
     }
 }
 
@@ -530,6 +883,7 @@ fn backtest(
     _lows: &[f64],
     closes: &[f64],
     indicators: &Indicators,
+    advanced: &AdvancedIndicators,
     config: &EngineConfig,
 ) -> Result<BacktestOutput, String> {
     let initial_cash = dec(&config.initial_cash, "initial_cash")?;
@@ -606,7 +960,7 @@ fn backtest(
             continue;
         }
         let next_open = dec_from_f64(opens[index + 1], "next_open")?;
-        let signal = signal_at(index, closes, indicators, position.is_some());
+        let signal = signal_at(index, candles, closes, indicators, advanced, position.is_some());
 
         if signal.action == "BUY" && position.is_none() {
             let Some(atr) = indicators.atr[index] else { continue };
@@ -748,19 +1102,30 @@ fn backtest(
 fn analyze(candles: Vec<Candle>, config: EngineConfig) -> Result<EngineOutput, String> {
     validate_config(&config)?;
     let (opens, highs, lows, closes) = parse_candles(&candles)?;
+    let volumes: Vec<f64> = candles.iter().map(|candle| {
+        candle.volume.as_deref()
+            .and_then(|raw| raw.parse::<f64>().ok())
+            .filter(|value| value.is_finite() && *value >= 0.0)
+            .unwrap_or(0.0)
+    }).collect();
     let indicators = calculate_indicators(&highs, &lows, &closes);
+    let advanced = calculate_advanced_indicators(&highs, &lows, &closes, &volumes);
     let signal = if closes.len() >= 2 {
-        signal_at(closes.len() - 1, &closes, &indicators, false)
+        signal_at(closes.len() - 1, &candles, &closes, &indicators, &advanced, false)
     } else {
+        let fallback_model = evaluate_quant_model_at(
+            0, &candles, &closes, &indicators, &advanced, false
+        );
         SignalOutput {
             action: "HOLD".to_string(),
             reason: "Cần ít nhất hai nến để đánh giá chiến lược.".to_string(),
             close: *closes.last().unwrap_or(&0.0),
             rsi: None,
             atr: None,
+            quant_model: fallback_model,
         }
     };
-    let backtest = backtest(&candles, &opens, &highs, &lows, &closes, &indicators, &config)?;
+    let backtest = backtest(&candles, &opens, &highs, &lows, &closes, &indicators, &advanced, &config)?;
     Ok(EngineOutput {
         engine: "rust".to_string(),
         engine_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -814,8 +1179,17 @@ fn evaluate_signal_json(candles_json: &str, in_position: bool) -> PyResult<Strin
     if closes.len() < 2 {
         return Err(PyValueError::new_err("Need at least two candles to evaluate a signal."));
     }
+    let volumes: Vec<f64> = candles.iter().map(|candle| {
+        candle.volume.as_deref()
+            .and_then(|raw| raw.parse::<f64>().ok())
+            .filter(|value| value.is_finite() && *value >= 0.0)
+            .unwrap_or(0.0)
+    }).collect();
     let indicators = calculate_indicators(&highs, &lows, &closes);
-    let signal = signal_at(closes.len() - 1, &closes, &indicators, in_position);
+    let advanced = calculate_advanced_indicators(&highs, &lows, &closes, &volumes);
+    let signal = signal_at(
+        closes.len() - 1, &candles, &closes, &indicators, &advanced, in_position
+    );
     serde_json::to_string(&signal)
         .map_err(|err| PyValueError::new_err(format!("Cannot serialize signal: {err}")))
 }

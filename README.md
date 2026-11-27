@@ -733,7 +733,7 @@ Lịch sử AI lưu tại `data/ai_forecasts.jsonl` và được .gitignore lo�
 
 ### Giới hạn dữ liệu và xác suất
 
-- Forecast hiện lấy mặc định 2.500 nến lịch sử qua OKX history-candles (phân trang, tối đa 5.000 nến). Với 1D, dữ liệu có thể bao phủ nhiều năm; với 4H, 2.500 nến tương đương khoảng 416 ngày. Độ dài thực tế phụ thuộc lịch sử niêm yết của từng đồng và dữ liệu OKX còn lưu.
+- Forecast, backtest, `/report`, `/recommend` và `/brain` mặc định phân trang nến OKX history-candles đến trang cũ nhất mà API còn trả về. Mỗi trang tối đa 100 nến; có safety cap 100.000 nến cho mỗi tài sản. Báo cáo ghi mốc nến đầu/cuối và cờ history_complete/safety_cap_reached. Đây là toàn bộ dữ liệu hiện truy cập được từ OKX, không thể khẳng định luôn trùng chính xác ngày giao dịch đầu tiên của token.
 - Wyckoff chỉ dùng một cửa sổ ngắn của nến có sẵn; cần lịch sử dài hơn và volume đáng tin cậy để đánh giá tốt hơn.
 - Event study halving hiện có bốn lần halving đã xảy ra; cỡ mẫu nhỏ và không thể suy ra chu kỳ tương lai tất định.
 - Polymarket/Kalshi có thể không có hợp đồng crypto phù hợp; hợp đồng có thanh khoản mỏng hoặc spread rộng có thể cho tín hiệu không đáng tin.
@@ -763,3 +763,100 @@ Bộ chấm điểm lấy nến OKX đã đóng đầu tiên tại hoặc sau th
 Các dự báo chưa tới ngày mục tiêu vẫn pending. Nếu dữ liệu lịch sử hiện có không bao phủ mục tiêu thì bỏ qua, không tự lấy nến gần nhất để thay thế. Với dự báo AI, cần AI trả thêm `bar` và `reference_price` đúng theo dữ liệu engine để được ghi vào sổ chấm điểm; nếu thiếu, vẫn lưu bản phân tích AI nhưng không tự chấm điểm đó.
 
 Chú ý: cần tích lũy nhiều dự báo độc lập qua nhiều chế độ thị trường mới có thể đánh giá đáng tin. Một vài kết quả đúng không chứng minh độ chính xác 100%, và Brier thấp trong quá khứ không bảo đảm tương lai.
+
+
+## PnL Guard + Daily Escalation + Weekly Scorecard — v0.7.0
+
+### 1. Cổng SELL bắt buộc
+
+Không phát tín hiệu SELL nếu PNL ròng dự kiến sau phí mua và phí bán chưa đạt đồng thời:
+- PNL ròng USDT > 0.
+- Tỷ suất PNL ròng tối thiểu **+1,5%**, tính trên tổng chi phí vị thế gồm phí mua.
+
+Công thức Rust:
+`entry_cost = quantity × entry_price + entry_fee`
+`net_proceeds = quantity × exit_price × (1 - exit_fee_rate)`
+`net_pnl = net_proceeds - entry_cost`
+`net_return_pct = net_pnl / entry_cost × 100`
+
+Nếu mô hình kỹ thuật đề xuất SELL nhưng cổng PNL chưa đạt, engine đổi kết quả cuối về HOLD, đồng thời lưu hành động thô và lý do chặn. API tín hiệu khi vị thế đang mở phải nhận quantity và entry price để xác minh; đường gọi cũ thiếu dữ liệu vốn sẽ fail-closed về HOLD. Backtest kiểm tra lại PNL tại giá mở cửa nến kế tiếp trước khi thực thi SELL.
+
+Lưu ý: giá vốn bình quân và phí đầu vào lấy từ dữ liệu sổ vị thế người dùng nhập. Nếu giá vốn/số lượng sai hoặc phí thực tế khác giả định, PNL gate có thể sai. Bot hiện không đồng bộ private balance và không đặt lệnh thật.
+
+### 2. Mục tiêu PNL từng ngày — tính theo ngày Việt Nam
+
+Mục tiêu ban đầu là +1,5% trên equity mark-to-market trong ngày Việt Nam. Nếu không đạt một ngày, mục tiêu ngày kế tiếp tăng thêm 0,5 điểm phần trăm. Khi đạt, mục tiêu ngày sau reset về +1,5%.
+
+| Trạng thái chuỗi | Mục tiêu ngày kế tiếp |
+|---|---:|
+| Bắt đầu / ngày trước đạt | +1,5% |
+| Trượt 1 ngày liên tiếp | +2,0% |
+| Trượt 2 ngày liên tiếp | +2,5% |
+| Trượt 3 ngày liên tiếp | +3,0% |
+| Trượt 4 ngày liên tiếp | +3,5% |
+| Trượt 5 ngày liên tiếp | +4,0% |
+| Trượt 6 ngày liên tiếp | +4,5% |
+
+Sau đó tiếp tục tăng 0,5 điểm mỗi ngày trượt liên tiếp, giới hạn mục tiêu báo cáo ở 100% để tránh tràn số. Khi đạt mục tiêu thì reset chuỗi. Ngày ở đây là ngày lịch 00:00–23:59:59 theo `Asia/Ho_Chi_Minh`; crypto giao dịch 24/7, không có ngày nghỉ cuối tuần.
+
+Đây là **chỉ tiêu đo lường**, không phải yêu cầu nâng đòn bẩy, tăng vị thế hay bắt buộc mở lệnh để bù ngày thua. Không có giao dịch thì PNL ngày thường là 0% và được tính là chưa đạt mục tiêu.
+
+### 3. Mục tiêu tuần >20%
+
+Engine tổng hợp equity mark-to-market từ đầu đến cuối từng tuần Việt Nam (Thứ Hai–Chủ Nhật). Một tuần chỉ được chấm là tuần hoàn chỉnh khi có đủ bảy ngày dữ liệu. Tuần chỉ được đánh dấu đạt khi weekly return **lớn hơn 20%** (không phải bằng 20%). Báo cáo gồm:
+- PNL tuần thực tế và mục tiêu.
+- Số tuần hoàn chỉnh được quan sát.
+- Số tuần đạt mục tiêu và tỷ lệ đạt.
+- Tuần đang diễn ra được đánh dấu riêng, chưa chấm là trượt.
+
+Weekly return là thay đổi equity mark-to-market, bao gồm vị thế đang mở theo giá đóng cửa cuối ngày; không đồng nghĩa toàn bộ lợi nhuận đã được hiện thực hóa bằng lệnh bán.
+
+### 4. Regime thị trường
+
+Rust Quant gắn chính sách theo regime:
+- `range_or_transition`: bối cảnh sideway; ưu tiên Grid có kiểm soát, nhưng vẫn phải tuân theo cổng thanh khoản, ADX, biến động và vốn.
+- `high_volatility`: observe-only; chặn tạo vị thế mua mới theo ngưỡng ATR hiện có. Không ép chiến lược Grid/DCA hoạt động khi biến động mạnh.
+- `bull_trend`: nghiên cứu theo xu hướng; tín hiệu vẫn phải qua kiểm tra rủi ro.
+- `bear_trend`: phòng thủ, không mở mua mới theo điều kiện chặn hiện tại.
+
+Sideway/high-volatility là nhãn từ OHLCV và chỉ báo; không phải dự báo chắc chắn về regime tương lai.
+
+### 5. Lịch sử giá và timezone
+
+- Các lệnh backtest / CLI, Telegram `/report`, `/recommend`, `/brain` mặc định lấy nến qua `/api/v5/market/history-candles` cho đến khi không còn trang cũ hơn.
+- OKX history-candles tối đa 100 dòng mỗi trang; code phân trang bằng timestamp cũ nhất và nghỉ 0,11 giây giữa các trang. Safety cap 100.000 nến/tài sản.
+- Báo cáo hiển thị thời điểm nến đầu/cuối, số nến, chế độ lịch sử và cờ đã chạm hết dữ liệu hay safety cap.
+- Tất cả timestamp gửi vào Rust backtest được chuyển về `Asia/Ho_Chi_Minh` UTC+7 trước khi nhóm PNL theo ngày/tuần. Timestamp gốc API vẫn được chuẩn hóa UTC trong khâu nhận dữ liệu.
+
+### 6. late = 0 / latency
+
+`ASSUMED_ADDITIONAL_LATENCY_MS=0` nghĩa là không cộng thêm độ trễ giả lập do người dùng cấu hình vào scorecard. Nó **không** có nghĩa đường truyền, sàn, xác nhận lệnh hoặc khớp lệnh thực tế có độ trễ bằng 0. Hệ thống hiện chưa có live order execution; backtest vẫn dùng giá mở cửa nến kế tiếp cho tín hiệu chiến lược và giả định chạm TP dựa trên OHLC. Đây không phải mô phỏng order-book/microstructure đầy đủ.
+
+### 7. Cấu hình .env
+
+```dotenv
+MIN_NET_PROFIT_PCT=1.5
+DAILY_RETURN_TARGET_PCT=1.5
+DAILY_RETURN_TARGET_STEP_PCT=0.5
+WEEKLY_RETURN_TARGET_PCT=20
+ASSUMED_ADDITIONAL_LATENCY_MS=0
+```
+
+### 8. Chạy và đối chiếu
+
+```powershell
+cd "$HOME\Trading_dinh_luong"
+git pull origin main
+.\.venv\Scripts\Activate.ps1
+python -m pip install -e ".[dev]"
+python -m pytest -q
+
+# Mặc định: dùng toàn bộ nến lịch sử OKX còn truy cập được
+python -m quant_okx.cli --bar 4H
+
+# Chỉ dùng 300 nến gần nhất khi muốn kiểm tra nhanh
+python -m quant_okx.cli --bar 4H --recent-only
+python -m quant_okx.telegram_bot
+```
+
+Mục tiêu +1,5% ngày, chuỗi tăng dần và tuần >20% là tham vọng đặt ra cho scorecard, không phải khả năng sinh lời được bảo đảm. Không được tối ưu tham số bằng cách xem trước dữ liệu tương lai; cần walk-forward, phí thực tế, spread, slippage và tập mẫu ngoài giai đoạn huấn luyện trước khi tin các chỉ số này.

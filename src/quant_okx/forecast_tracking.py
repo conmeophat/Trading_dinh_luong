@@ -320,8 +320,7 @@ def evaluate_matured_forecasts(
         if frame.empty or "timestamp" not in frame or "close" not in frame:
             continue
         target = pd.Timestamp(prediction["target_time"])
-        future = frame.loc[frame["timestamp"] >= target]
-        if future.empty:
+        # Never substitute the oldest retained candle when the requested target\n        # predates the available history window; that would create look-ahead error.\n        if target < pd.Timestamp(frame.iloc[0]["timestamp"]):\n            continue\n        future = frame.loc[frame["timestamp"] >= target]\n        if future.empty:
             continue
         candle = future.iloc[0]
         close = float(candle["close"])

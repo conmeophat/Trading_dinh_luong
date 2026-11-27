@@ -2891,6 +2891,39 @@ mod tests {
     }
 
     #[test]
+    fn position_signal_blocks_sell_at_a_loss_and_allows_it_above_profit_floor() {
+        let candles = model_test_candles(260, -0.22, 0.004);
+        assert_eq!(evaluate_test_model(&candles, true).action, "SELL");
+        let current_price = candles.last().unwrap().close.parse::<f64>().unwrap();
+        let candles_json = format!(
+            "[{}]",
+            candles.iter().map(|item| format!(
+                "{{\"timestamp\":\"{}\",\"open\":\"{}\",\"high\":\"{}\",\"low\":\"{}\",\"close\":\"{}\",\"volume\":\"{}\"}}",
+                item.timestamp,
+                item.open,
+                item.high,
+                item.low,
+                item.close,
+                item.volume.as_deref().unwrap_or("0"),
+            )).collect::<Vec<String>>().join(",")
+        );
+
+        let loss_entry = current_price * 1.10;
+        let loss_json = evaluate_position_signal_json(
+            &candles_json, "1", &loss_entry.to_string(), "0.001", "1.5"
+        ).unwrap();
+        let loss_value: serde_json::Value = serde_json::from_str(&loss_json).unwrap();
+        assert_eq!(loss_value["action"], "HOLD");
+
+        let profitable_entry = current_price * 0.90;
+        let profit_json = evaluate_position_signal_json(
+            &candles_json, "1", &profitable_entry.to_string(), "0.001", "1.5"
+        ).unwrap();
+        let profit_value: serde_json::Value = serde_json::from_str(&profit_json).unwrap();
+        assert_eq!(profit_value["action"], "SELL");
+    }
+
+    #[test]
     fn multi_factor_model_outputs_bounded_scores_and_diagnostics() {
         let candles = model_test_candles(260, 0.08, 0.006);
         let model = evaluate_test_model(&candles, false);

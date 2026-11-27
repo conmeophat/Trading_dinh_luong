@@ -406,3 +406,80 @@ Ngay cả khi trạng thái là \`MANUAL_REVIEW_ONLY\`, các mức giá vẫn ch
 - DCA làm giảm giá vốn danh nghĩa nếu các lệnh mua thấp hơn giá vốn, nhưng đồng thời tăng vốn phơi nhiễm. Giá tài sản vẫn có thể tiếp tục giảm, và giá vốn bình quân thấp hơn không đảm bảo vị thế có lãi.
 - Không coi việc không bán lỗ là một lớp bảo vệ vốn; vị thế có thể bị khóa vốn và lỗ chưa thực hiện có thể tăng mạnh.
 
+
+
+
+## Rust Multi-Factor Quant Brain — mô hình định lượng đa yếu tố
+
+Phiên bản mô hình: \`multi_factor_v1\`. Toàn bộ phép tính chỉ báo, chấm điểm, nhận diện chế độ thị trường, cổng tín hiệu và điều chỉnh sizing trong backtest được thực thi trong native Rust qua PyO3. Python chỉ lấy dữ liệu OKX, cấu hình và trình bày báo cáo.
+
+### Các nhóm tín hiệu được tính trong Rust
+
+| Nhóm | Thành phần | Trọng số |
+|---|---|---:|
+| Xu hướng | EMA20/EMA50, vị trí so với EMA200, chênh lệch chuẩn hóa theo ATR | 30% |
+| Động lượng | RSI14 và MACD histogram chuẩn hóa theo ATR | 25% |
+| Sức mạnh xu hướng | ADX14, +DI14 và -DI14 | 15% |
+| Dòng khối lượng | OBV flow 20 nến và volume ratio 20 | 15% |
+| Trạng thái biến động | ATR14 theo phần trăm giá | 5% |
+| Cấu trúc giá | Vị trí Bollinger 20 và vị trí trong biên độ 20 nến trước | 10% |
+
+Mỗi nhóm được đưa về thang điểm \[-100, +100\]. Điểm tổng hợp là tổng có trọng số và cũng nằm trong \[-100, +100\]. Điểm này là mức độ đồng thuận tín hiệu của mô hình, **không phải xác suất tăng giá, không phải phần trăm lợi nhuận và không phải dự báo giá**.
+
+### Market regime và cổng rủi ro
+
+Mô hình phân loại thị trường thành:
+- \`bull_trend\`: ADX đủ mạnh và +DI14 lớn hơn -DI14.
+- \`bear_trend\`: ADX đủ mạnh và -DI14 lớn hơn +DI14.
+- \`range_or_transition\`: chưa có xu hướng đủ mạnh.
+- \`high_volatility\`: ATR14 từ 6% giá trở lên.
+- \`warming_up_or_range\`: chưa đủ dữ liệu để phân loại xu hướng rõ.
+
+Cổng vào lệnh mới:
+- Chặn trong biến động rất cao.
+- Chặn khi giá dưới EMA50, EMA20 dưới EMA50 và xu hướng dài hạn cũng yếu (nếu đã đủ EMA200).
+- Chặn khi độ phủ chỉ báo/độ tin cậy thấp.
+- Chỉ phát BUY khi điểm tổng hợp, EMA20, RSI14, ADX14 và các điều kiện rủi ro cùng xác nhận.
+
+Tín hiệu SELL khi đang có vị thế vẫn đi qua lớp kiểm tra cuối bằng Decimal: lợi nhuận ròng phải dương và đạt ngưỡng tối thiểu 1,5% sau cả phí mua lẫn phí bán. Mô hình không thể bỏ qua lớp bảo vệ này.
+
+### Adaptive position sizing
+
+Ngân sách rủi ro cơ sở tiếp tục bị giới hạn bởi \`RISK_PER_TRADE\`. Rust giảm ngân sách thực tế theo:
+- độ tin cậy/độ phủ chỉ báo;
+- mức đồng thuận của điểm mô hình;
+- tỷ lệ ATR/giá;
+- regime tăng, đi ngang hoặc regime còn yếu.
+
+Các hệ số chỉ giảm hoặc giữ nguyên mức rủi ro cơ sở; không tự nâng rủi ro vượt quá cấu hình. Đây không phải stop-loss và không loại bỏ rủi ro gap, thanh khoản hoặc vị thế giảm giá.
+
+### Dữ liệu chẩn đoán xuất ra
+
+\`signal.quant_model\` có:
+- \`composite_score\`, \`confidence_pct\`, \`regime\`, \`risk_gate\`;
+- điểm sáu nhóm yếu tố;
+- EMA200, MACD histogram, ADX, +DI/-DI;
+- volume ratio và vị trí Bollinger;
+- hành động và lý do của mô hình.
+
+Các trường này xuất hiện trong CLI JSON, object Python \`Signal\` và báo cáo Telegram \`/report\`.
+
+### Giới hạn và kiểm định cần làm tiếp
+
+- Hiện mô hình đánh giá từng bộ nến đã đóng theo khung đang chọn; chưa hợp nhất dữ liệu order book, funding, open interest hoặc tin tức trực tiếp vào điểm Rust.
+- EMA200 cần ít nhất 200 nến mới có giá trị; trước đó mô hình hạ độ phủ/độ tin cậy thay vì giả lập chỉ báo.
+- Confidence là thước đo độ phủ và đồng thuận nội bộ, chưa phải xác suất đã được hiệu chỉnh bằng dữ liệu out-of-sample.
+- Chưa triển khai walk-forward optimization, purged time-series cross-validation, kiểm thử nhiều chế độ thị trường và chi phí slippage thực tế.
+- Chưa có OKX Demo/live order execution. Không sử dụng tín hiệu đơn lẻ để giao dịch tiền thật.
+
+### Kiểm thử mô hình
+
+Rust unit tests kiểm tra:
+- điểm số luôn nằm trong giới hạn;
+- nhận diện thị trường giảm;
+- chặn BUY khi ATR quá cao;
+- thị trường đi ngang không tạo tín hiệu mua định hướng;
+- sizing vẫn đi theo giới hạn rủi ro;
+- lớp profit guard không bị mô hình vượt qua.
+
+Python integration tests kiểm tra schema của điểm mô hình, các trường chỉ báo nâng cao, adapter chiến lược và Telegram.

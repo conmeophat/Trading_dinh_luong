@@ -210,12 +210,21 @@ def format_account_recommendations(report: dict[str, Any]) -> str:
         "🧠 KẾ HOẠCH PHÂN BỔ DANH MỤC — RUST",
         f"Khung nến: {report.get('bar', 'N/A')} | Cập nhật nến UTC: {report.get('last_candle_utc', 'N/A')}",
         f"USDT khả dụng: {_format_number(report.get('available_usdt'), 4, ' USDT')}",
+        f"Giá vốn P2P bình quân: {_format_number(report.get('usdt_average_cost_vnd_per_usdt'), 2, ' VND/USDT')}",
         f"Trần triển khai: {_format_number(report.get('deployment_cap_usdt'), 2, ' USDT')}",
         f"Ngân sách chiến lược chính: {_format_number(report.get('primary_strategy_allocated_usdt'), 2, ' USDT')}",
         f"Ngân sách DCA: {_format_number(report.get('dca_budget_allocated_usdt'), 2, ' USDT')}",
         f"USDT dự trữ: {_format_number(report.get('unallocated_usdt_reserve'), 2, ' USDT')}",
         "",
     ]
+    balances = report.get("account_balances", {})
+    for asset in PORTFOLIO_ASSETS:
+        item_balance = balances.get(asset, {})
+        lines.append(
+            f"  Đang giữ {asset}: {_format_number(item_balance.get('quantity'), 8, ' ' + asset)}"
+            f" | giá vốn {_format_number(item_balance.get('average_entry_price_usdt'), 4, ' USDT')}"
+        )
+    lines.append("")
     for item in report.get("recommendations", []):
         instrument = item.get("instrument", "UNKNOWN")
         asset = instrument.split("-", 1)[0]

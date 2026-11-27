@@ -941,7 +941,8 @@ fn date_to_ordinal(value: &str) -> Option<i64> {
 }
 
 fn ordinal_to_date(ordinal: i64) -> String {
-    let era = if ordinal >= 0 { ordinal } else { ordinal - 146096 } / 146097;
+    let adjusted = if ordinal >= 0 { ordinal } else { ordinal - 146096 };
+    let era = adjusted / 146097;
     let doe = ordinal - era * 146097;
     let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
     let mut year = yoe + era * 400;
@@ -1189,6 +1190,7 @@ fn backtest(
     let mut weekly_groups: BTreeMap<i64, (String, Decimal, Decimal, usize)> = BTreeMap::new();
     let mut previous_equity = initial_cash;
     let epoch_ordinal = date_to_ordinal("1970-01-01").unwrap_or(0);
+    let mut next_daily_target = daily_target;
 
     for (local_date, equity) in daily_equity.iter() {
         if previous_equity <= ZERO {
@@ -1203,7 +1205,7 @@ fn backtest(
         let weekday_index = (day_ordinal - epoch_ordinal + 3).rem_euclid(7) as usize;
         let week_start_ordinal = day_ordinal - weekday_index as i64;
         let daily_return = (*equity / previous_equity - ONE) * HUNDRED;
-        let daily_target_for_date = daily_target + daily_target_step * Decimal::from(weekday_index as u32);
+        let daily_target_for_date = next_daily_target;
         let week = weekly_groups.entry(week_start_ordinal).or_insert((
             local_date.clone(), previous_equity, *equity, 0
         ));
@@ -1215,14 +1217,21 @@ fn backtest(
             ZERO
         };
         daily_returns.push(f64_from_dec(daily_return));
+        let target_met = daily_return >= daily_target_for_date;
         daily_performance.push(DailyPerformanceOutput {
             local_date: local_date.clone(),
             weekday_index_monday_zero: weekday_index,
             daily_target_pct: f64_from_dec(daily_target_for_date),
             realized_return_pct: f64_from_dec(daily_return),
-            target_met: daily_return >= daily_target_for_date,
+            target_met,
             weekly_return_to_date_pct: f64_from_dec(weekly_return_to_date),
         });
+        // Escalate only after a miss; once achieved, reset the next day to 1.5%.
+        next_daily_target = if target_met {
+            daily_target
+        } else {
+            (daily_target_for_date + daily_target_step).min(dec("100", "daily target maximum")?)
+        };
         previous_equity = *equity;
     }
 

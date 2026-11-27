@@ -199,6 +199,8 @@ fn validate_config(config: &EngineConfig) -> Result<(), String> {
     let atr_mult = dec(&config.atr_sizing_multiple, "atr_sizing_multiple")?;
     let profit = dec(&config.min_net_profit_pct, "min_net_profit_pct")?;
     let daily = dec(&config.daily_return_target_pct, "daily_return_target_pct")?;
+    let daily_step = dec(&config.daily_return_target_step_pct, "daily_return_target_step_pct")?;
+    let weekly_target = dec(&config.weekly_return_target_pct, "weekly_return_target_pct")?;
 
     if initial_cash <= ZERO {
         return Err("initial_cash must be positive".to_string());
@@ -220,6 +222,15 @@ fn validate_config(config: &EngineConfig) -> Result<(), String> {
     }
     if daily < dec("1.5", "daily target")? {
         return Err("daily_return_target_pct cannot be below 1.5".to_string());
+    }
+    if daily_step < ZERO || daily_step > dec("10", "daily target step ceiling")? {
+        return Err("daily_return_target_step_pct must be in [0, 10]".to_string());
+    }
+    if weekly_target <= ZERO || weekly_target > dec("100", "weekly target ceiling")? {
+        return Err("weekly_return_target_pct must be in (0, 100]".to_string());
+    }
+    if config.assumed_additional_latency_ms > 60_000 {
+        return Err("assumed_additional_latency_ms cannot exceed 60000".to_string());
     }
     Ok(())
 }
@@ -929,6 +940,19 @@ fn date_to_ordinal(value: &str) -> Option<i64> {
     Some(era * 146097 + doe)
 }
 
+fn ordinal_to_date(ordinal: i64) -> String {
+    let era = if ordinal >= 0 { ordinal } else { ordinal - 146096 } / 146097;
+    let doe = ordinal - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let mut year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = mp + if mp < 10 { 3 } else { -9 };
+    year += if month <= 2 { 1 } else { 0 };
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
 fn backtest(
     candles: &[Candle],
     opens: &[f64],
@@ -946,6 +970,8 @@ fn backtest(
     let atr_multiple = dec(&config.atr_sizing_multiple, "atr_sizing_multiple")?;
     let min_profit = dec(&config.min_net_profit_pct, "min_net_profit_pct")?;
     let daily_target = dec(&config.daily_return_target_pct, "daily_return_target_pct")?;
+    let daily_target_step = dec(&config.daily_return_target_step_pct, "daily_return_target_step_pct")?;
+    let weekly_target = dec(&config.weekly_return_target_pct, "weekly_return_target_pct")?;
 
     if candles.len() < 60 {
         return Ok(BacktestOutput {
@@ -972,6 +998,17 @@ fn backtest(
             annualized_sharpe_ratio: None,
             annualized_sortino_ratio: None,
             max_drawdown_pct: 0.0,
+            daily_return_target_step_pct: f64_from_dec(daily_target_step),
+            weekly_return_target_pct: f64_from_dec(weekly_target),
+            weekly_observation_weeks: 0,
+            weekly_target_weeks_met: 0,
+            weekly_target_hit_rate_pct: 0.0,
+            best_weekly_return_pct: None,
+            worst_weekly_return_pct: None,
+            daily_performance: vec![],
+            weekly_performance: vec![],
+            assumed_additional_latency_ms: config.assumed_additional_latency_ms,
+            report_timezone: "Asia/Ho_Chi_Minh".to_string(),
         });
     }
 
@@ -1122,19 +1159,88 @@ fn backtest(
     }
 
     let mut daily_returns: Vec<f64> = Vec::new();
+    let mut daily_performance: Vec<DailyPerformanceOutput> = Vec::new();
+    let mut weekly_groups: BTreeMap<i64, (String, Decimal, Decimal, usize)> = BTreeMap::new();
     let mut previous_equity = initial_cash;
-    for equity in daily_equity.values() {
-        if previous_equity > ZERO {
-            daily_returns.push(f64_from_dec((*equity / previous_equity - ONE) * HUNDRED));
+    let epoch_ordinal = date_to_ordinal("1970-01-01").unwrap_or(0);
+
+    for (local_date, equity) in daily_equity.iter() {
+        if previous_equity <= ZERO {
+            previous_equity = *equity;
+            continue;
         }
+        let Some(day_ordinal) = date_to_ordinal(local_date) else {
+            previous_equity = *equity;
+            continue;
+        };
+        // Unix 1970-01-01 was Thursday (Monday-based weekday index = 3).
+        let weekday_index = (day_ordinal - epoch_ordinal + 3).rem_euclid(7) as usize;
+        let week_start_ordinal = day_ordinal - weekday_index as i64;
+        let daily_return = (*equity / previous_equity - ONE) * HUNDRED;
+        let daily_target_for_date = daily_target + daily_target_step * Decimal::from(weekday_index as u32);
+        let week = weekly_groups.entry(week_start_ordinal).or_insert((
+            local_date.clone(), previous_equity, *equity, 0
+        ));
+        week.2 = *equity;
+        week.3 += 1;
+        let weekly_return_to_date = if week.1 > ZERO {
+            (*equity / week.1 - ONE) * HUNDRED
+        } else {
+            ZERO
+        };
+        daily_returns.push(f64_from_dec(daily_return));
+        daily_performance.push(DailyPerformanceOutput {
+            local_date: local_date.clone(),
+            weekday_index_monday_zero: weekday_index,
+            daily_target_pct: f64_from_dec(daily_target_for_date),
+            realized_return_pct: f64_from_dec(daily_return),
+            target_met: daily_return >= daily_target_for_date,
+            weekly_return_to_date_pct: f64_from_dec(weekly_return_to_date),
+        });
         previous_equity = *equity;
     }
 
     let daily_observations = daily_returns.len();
-    let daily_target_hits = daily_returns.iter().filter(|v| **v >= f64_from_dec(daily_target)).count();
+    let daily_target_hits = daily_performance.iter().filter(|item| item.target_met).count();
     let daily_hit_rate = if daily_observations == 0 { 0.0 } else {
         daily_target_hits as f64 / daily_observations as f64 * 100.0
     };
+
+    let mut weekly_performance: Vec<WeeklyPerformanceOutput> = Vec::new();
+    let mut weekly_returns: Vec<f64> = Vec::new();
+    let mut weekly_target_weeks_met = 0usize;
+    let mut weekly_observation_weeks = 0usize;
+    for (week_start_ordinal, (first_date, start_equity, end_equity, observed_days)) in weekly_groups {
+        if start_equity <= ZERO {
+            continue;
+        }
+        let weekly_return = (end_equity / start_equity - ONE) * HUNDRED;
+        let complete_week = observed_days == 7;
+        let target_met = weekly_return > weekly_target;
+        if complete_week {
+            weekly_observation_weeks += 1;
+            if target_met {
+                weekly_target_weeks_met += 1;
+            }
+            weekly_returns.push(f64_from_dec(weekly_return));
+        }
+        weekly_performance.push(WeeklyPerformanceOutput {
+            week_start_local_date: ordinal_to_date(week_start_ordinal),
+            first_observed_date: first_date,
+            observed_days,
+            complete_week,
+            weekly_return_pct: f64_from_dec(weekly_return),
+            weekly_target_pct: f64_from_dec(weekly_target),
+            target_met: complete_week && target_met,
+        });
+    }
+    let weekly_target_hit_rate = if weekly_observation_weeks == 0 {
+        0.0
+    } else {
+        weekly_target_weeks_met as f64 / weekly_observation_weeks as f64 * 100.0
+    };
+    let best_weekly = weekly_returns.iter().copied().reduce(f64::max);
+    let worst_weekly = weekly_returns.iter().copied().reduce(f64::min);
     let mean_daily = if daily_observations == 0 { None } else {
         Some(daily_returns.iter().sum::<f64>() / daily_observations as f64)
     };
@@ -1203,6 +1309,17 @@ fn backtest(
         annualized_sharpe_ratio: annualized_sharpe,
         annualized_sortino_ratio: annualized_sortino,
         max_drawdown_pct: f64_from_dec(max_drawdown),
+        daily_return_target_step_pct: f64_from_dec(daily_target_step),
+        weekly_return_target_pct: f64_from_dec(weekly_target),
+        weekly_observation_weeks,
+        weekly_target_weeks_met,
+        weekly_target_hit_rate_pct: weekly_target_hit_rate,
+        best_weekly_return_pct: best_weekly,
+        worst_weekly_return_pct: worst_weekly,
+        daily_performance,
+        weekly_performance,
+        assumed_additional_latency_ms: config.assumed_additional_latency_ms,
+        report_timezone: "Asia/Ho_Chi_Minh".to_string(),
     })
 }
 

@@ -181,3 +181,73 @@ def test_format_dca_plan_message_contains_dynamic_levels_and_manual_warning():
     assert "Tầng 1:" in message and "Tầng 2:" in message
     assert "Giá vốn bình quân giả định" in message
     assert "không tự đặt lệnh" in message
+
+
+def test_parse_brain_arguments_accepts_cash_only_and_position_aware_dca():
+    from quant_okx.telegram_bot import parse_brain_arguments
+
+    assert parse_brain_arguments("/brain BTC 500") == (
+        "BTC-USDT", 500.0, None, None, 0.0
+    )
+    assert parse_brain_arguments("ETH-USDT 500 3000 0.5 150") == (
+        "ETH-USDT", 500.0, 3000.0, 0.5, 150.0
+    )
+
+
+def test_parse_brain_arguments_rejects_partial_or_unsafe_position_data():
+    from quant_okx.telegram_bot import parse_brain_arguments
+
+    for raw in (
+        "BTC 500 95000",
+        "BTC -50",
+        "BTC 500 nan 0.002 100",
+        "DOGE 500",
+        "BTC 500 95000 0.002 0",
+    ):
+        try:
+            parse_brain_arguments(raw)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"Expected invalid hybrid brain input: {raw}")
+
+
+def test_format_portfolio_brain_message_shows_all_four_layers_and_cash_reserve():
+    from quant_okx.telegram_bot import format_portfolio_brain_message
+
+    message = format_portfolio_brain_message({
+        "instrument": "BTC-USDT",
+        "bar": "4H",
+        "last_candle_utc": "2026-11-27T00:00:00Z",
+        "current_price": 90000,
+        "selected_strategy": "GRID_RANGE_MARKET",
+        "overall_gate": "RESEARCH_GRID_ONLY",
+        "decision_reason": "Range market.",
+        "quant": {"composite_score": 12, "confidence_pct": 80, "regime": "range_or_transition", "risk_gate": "RESEARCH_SIGNAL_ONLY"},
+        "darvas": {"status": "INSIDE_DARVAS_BOX", "box_low": 88000, "box_high": 92000, "reason": "Inside box."},
+        "grid": {
+            "status": "ACTIVE_RESEARCH_GRID", "grid_budget_usdt": 100,
+            "spacing_usdt": 500,
+            "buy_rungs": [{
+                "level": 1, "buy_price": 89500, "take_profit_price": 90000,
+                "allocation_usdt": 50, "estimated_net_edge_after_fees_pct": 0.35,
+            }],
+        },
+        "dca": {"execution_gate": "MANUAL_REVIEW_ONLY", "number_of_levels": 1,
+                "planned_budget_usdt": 25, "levels": [
+                    {"level": 1, "price": 88000, "allocation_usdt": 25,
+                     "projected_average_price_including_new_fees": 99000}
+                ], "execution_gate_reason": "Manual review."},
+        "capital": {
+            "available_cash_usdt": 500, "max_deploy_pct": 50,
+            "deployment_cap_usdt": 250, "earmarked_budget_usdt": 125,
+            "unallocated_reserve_usdt": 375,
+        },
+    })
+
+    assert "QUANT" in message
+    assert "DARVAS" in message
+    assert "GRID" in message
+    assert "DCA" in message
+    assert "375.00 USDT" in message
+    assert "không phải lệnh đã đặt" in message

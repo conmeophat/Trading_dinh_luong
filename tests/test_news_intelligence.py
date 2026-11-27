@@ -47,7 +47,7 @@ def test_rejects_out_of_range_or_missing_asset():
 
 
 def test_recomputes_total_from_all_nine_weighted_factors():
-    lines = ["BTC=+99", "ETH=+99", "SOL=+99", f"AS_OF={AS_OF}"]
+    lines = ["BTC=+90", "ETH=+90", "SOL=+90", f"AS_OF={AS_OF}"]
     for asset in ("BTC", "ETH", "SOL"):
         for factor in FACTOR_WEIGHTS:
             lines.append(f"{asset}_{factor}=100")

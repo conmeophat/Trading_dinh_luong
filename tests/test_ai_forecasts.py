@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timezone
+from datetime import timezone
 
 import pytest
 
@@ -7,7 +7,6 @@ from quant_okx.forecast_tracking import record_ai_forecast
 from quant_okx.ai_forecasts import (
     AIForecastError,
     ai_forecast_consensus,
-    parse_ai_forecast,
     build_three_ai_prompts,
     import_ai_forecast,
     parse_ai_forecast,

@@ -9,6 +9,7 @@ places orders. News scores are imported only as research context.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import re
 import subprocess
@@ -346,7 +347,6 @@ def format_quant_report(report: dict[str, Any]) -> str:
                 f"  Reserve: {_format_number(brain.get('capital', {}).get('unallocated_reserve_usdt'), 2, ' USDT')}",
             ])
         lines.append("")
-        ])
         if item.get("error"):
             lines.append(f"{asset}: {item['error']}")
     lines.extend([

@@ -4,7 +4,7 @@ from quant_okx.event_study import halving_event_study, halving_phase_forward_ret
 
 
 def make_daily():
-    dates = pd.date_range("2024-03-01", "2025-06-01", freq="D", tz="UTC")
+    dates = pd.date_range("2024-03-01", "2025-03-01", freq="D", tz="UTC")
     close = [50000 + index * 25 for index in range(len(dates))]
     return pd.DataFrame({
         "timestamp": dates,

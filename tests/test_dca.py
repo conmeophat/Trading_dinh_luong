@@ -32,7 +32,7 @@ def test_calculate_dca_plan_calls_rust_with_closed_ohlcv(monkeypatch):
         def __init__(self, base_url):
             self.base_url = base_url
 
-        def get_candles(self, instrument, bar, limit, closed_only=True):
+        def get_history_candles(self, instrument, bar, *, limit=None, closed_only=True):
             assert instrument == "BTC-USDT"
             assert bar == "4H"
             assert limit == 80

@@ -92,13 +92,22 @@ def _distribution_summary(
     price = current_price * np.exp(np.clip(log_returns, -20.0, 20.0))
     simple_returns = np.expm1(np.clip(log_returns, -20.0, 20.0)) * 100.0
     quantiles = np.quantile(price, [0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95])
+    sample_count = max(1, int(simple_returns.size))
+    raw_up = float(np.mean(simple_returns > 0.0))
+    smoothed_up = (float(np.count_nonzero(simple_returns > 0.0)) + 0.5) / (sample_count + 1.0)
+
+    def smoothed_event_probability(condition: np.ndarray) -> float:
+        return (float(np.count_nonzero(condition)) + 0.5) / (sample_count + 1.0)
+
     return {
-        "probability_up": round(float(np.mean(simple_returns > 0.0)), 6),
-        "probability_down": round(float(np.mean(simple_returns < 0.0)), 6),
-        "probability_gain_at_least_5pct": round(float(np.mean(simple_returns >= 5.0)), 6),
-        "probability_gain_at_least_10pct": round(float(np.mean(simple_returns >= 10.0)), 6),
-        "probability_loss_at_least_5pct": round(float(np.mean(simple_returns <= -5.0)), 6),
-        "probability_loss_at_least_10pct": round(float(np.mean(simple_returns <= -10.0)), 6),
+        "probability_up": round(smoothed_up, 6),
+        "probability_down": round(1.0 - smoothed_up, 6),
+        "raw_simulation_frequency_up": round(raw_up, 6),
+        "raw_simulation_frequency_down": round(float(np.mean(simple_returns < 0.0)), 6),
+        "probability_gain_at_least_5pct": round(smoothed_event_probability(simple_returns >= 5.0), 6),
+        "probability_gain_at_least_10pct": round(smoothed_event_probability(simple_returns >= 10.0), 6),
+        "probability_loss_at_least_5pct": round(smoothed_event_probability(simple_returns <= -5.0), 6),
+        "probability_loss_at_least_10pct": round(smoothed_event_probability(simple_returns <= -10.0), 6),
         "expected_return_pct": round(float(np.mean(simple_returns)), 4),
         "median_return_pct": round(float(np.median(simple_returns)), 4),
         "price_quantiles_usdt": {

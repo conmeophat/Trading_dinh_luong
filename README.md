@@ -830,7 +830,7 @@ Sideway/high-volatility là nhãn từ OHLCV và chỉ báo; không phải dự 
 
 ### 6. late = 0 / latency
 
-`ASSUMED_ADDITIONAL_LATENCY_MS=0` nghĩa là không cộng thêm độ trễ giả lập do người dùng cấu hình vào scorecard. Nó **không** có nghĩa đường truyền, sàn, xác nhận lệnh hoặc khớp lệnh thực tế có độ trễ bằng 0. Hệ thống hiện chưa có live order execution; backtest vẫn dùng giá mở cửa nến kế tiếp cho tín hiệu chiến lược và giả định chạm TP dựa trên OHLC. Đây không phải mô phỏng order-book/microstructure đầy đủ.
+`ASSUMED_ADDITIONAL_LATENCY_MS=0` hiện là giá trị giả định/ghi chú trong báo cáo, chưa được áp dụng để dịch thời điểm khớp trong backtest. Nó **không** có nghĩa đường truyền, sàn, xác nhận lệnh hoặc khớp lệnh thực tế có độ trễ bằng 0. Hệ thống chưa có live order execution; backtest vẫn dùng giá mở cửa nến kế tiếp cho tín hiệu chiến lược và giả định chạm TP dựa trên OHLC. Vì vậy, `late=0` chỉ là không cộng thêm độ trễ nhân tạo/được báo cáo, không phải cam kết khớp tức thì hay mô phỏng order-book/microstructure đầy đủ.
 
 ### 7. Cấu hình .env
 

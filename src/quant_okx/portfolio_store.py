@@ -55,7 +55,11 @@ def _empty_state() -> dict[str, Any]:
         },
         "p2p_deposits": [],
         "balance_adjustments": [],
-        "cost_basis": {"usdt_average_cost_vnd_per_usdt": "0"},
+        "cost_basis": {
+            "usdt_p2p_acquired": "0",
+            "usdt_p2p_cost_vnd": "0",
+            "usdt_average_cost_vnd_per_usdt": "0",
+        },
     }
 
 
@@ -131,14 +135,15 @@ class PortfolioStore:
         state = self.get_state()
         previous_usdt = _decimal(state["balances"].get("USDT", "0"), "Số dư USDT")
         state["balances"]["USDT"] = _number(previous_usdt + usdt_received)
-        previous_average_rate = _decimal(
-            state.get("cost_basis", {}).get("usdt_average_cost_vnd_per_usdt", "0"),
-            "USDT average VND cost",
-        )
-        total_historical_cost = previous_usdt * previous_average_rate + vnd
-        state.setdefault("cost_basis", {})
-        state["cost_basis"]["usdt_average_cost_vnd_per_usdt"] = _number(
-            total_historical_cost / (previous_usdt + usdt_received)
+        basis = state.setdefault("cost_basis", {})
+        previous_p2p_quantity = _decimal(basis.get("usdt_p2p_acquired", "0"), "P2P USDT acquired")
+        previous_p2p_cost = _decimal(basis.get("usdt_p2p_cost_vnd", "0"), "P2P VND cost")
+        total_p2p_quantity = previous_p2p_quantity + usdt_received
+        total_p2p_cost = previous_p2p_cost + vnd
+        basis["usdt_p2p_acquired"] = _number(total_p2p_quantity)
+        basis["usdt_p2p_cost_vnd"] = _number(total_p2p_cost)
+        basis["usdt_average_cost_vnd_per_usdt"] = _number(
+            total_p2p_cost / total_p2p_quantity
         )
         deposit = {
             "recorded_at": _utc_now(),

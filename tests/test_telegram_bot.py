@@ -251,3 +251,174 @@ def test_format_portfolio_brain_message_shows_all_four_layers_and_cash_reserve()
     assert "DCA" in message
     assert "375.00 USDT" in message
     assert "không phải lệnh đã đặt" in message
+
+
+def test_parse_balance_update_requires_all_assets_and_average_prices():
+    from quant_okx.telegram_bot import parse_balance_update
+
+    parsed = parse_balance_update(
+        "USDT=125.5 BTC=0.001 BTC_AVG=92000 ETH=0.2 ETH_AVG=3100 SOL=0 SOL_AVG=0"
+    )
+    assert parsed["usdt"] == "125.5"
+    assert parsed["holdings"]["BTC"]["quantity"] == "0.001"
+    assert parsed["holdings"]["ETH"]["average_entry_price_usdt"] == "3100"
+    assert parsed["holdings"]["SOL"]["quantity"] == "0"
+
+
+def test_parse_balance_update_rejects_missing_duplicate_and_inconsistent_values():
+    from quant_okx.telegram_bot import parse_balance_update
+
+    invalid = [
+        "USDT=100 BTC=0 BTC_AVG=0 ETH=0 ETH_AVG=0 SOL=0",
+        "USDT=100 USDT=120 BTC=0 BTC_AVG=0 ETH=0 ETH_AVG=0 SOL=0 SOL_AVG=0",
+        "USDT=-1 BTC=0 BTC_AVG=0 ETH=0 ETH_AVG=0 SOL=0 SOL_AVG=0",
+        "USDT=100 BTC=0.1 BTC_AVG=0 ETH=0 ETH_AVG=0 SOL=0 SOL_AVG=0",
+    ]
+    for raw in invalid:
+        try:
+            parse_balance_update(raw)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"Expected invalid balance message to be rejected: {raw}")
+
+
+def test_telegram_p2p_flow_records_vnd_and_rate_and_prevents_stale_double_confirmation(
+    monkeypatch, tmp_path
+):
+    from quant_okx.portfolio_store import PortfolioStore
+    from quant_okx.telegram_bot import TelegramQuantBot
+
+    store = PortfolioStore(tmp_path / "portfolio.json")
+    bot = TelegramQuantBot(
+        "123456:fake-token",
+        {123},
+        news_store=tmp_path / "news.jsonl",
+        portfolio_store=store,
+    )
+    sent = []
+    monkeypatch.setattr(bot, "send_text", lambda chat_id, text, **kwargs: sent.append((chat_id, text, kwargs)))
+    monkeypatch.setattr(bot, "_call", lambda method, payload=None: {})
+    try:
+        bot.handle_update({
+            "message": {
+                "chat": {"id": 123, "type": "private"},
+                "from": {"id": 123},
+                "text": "/p2p",
+            }
+        })
+        bot.handle_update({
+            "message": {
+                "chat": {"id": 123, "type": "private"},
+                "from": {"id": 123},
+                "text": "5000000",
+            }
+        })
+        bot.handle_update({
+            "message": {
+                "chat": {"id": 123, "type": "private"},
+                "from": {"id": 123},
+                "text": "25000",
+            }
+        })
+        flow_id = bot.pending_flows[123]["flow_id"]
+        callback = {
+            "callback_query": {
+                "id": "callback-1",
+                "from": {"id": 123},
+                "message": {"chat": {"id": 123, "type": "private"}},
+                "data": f"p2p:confirm:{flow_id}",
+            }
+        }
+        bot.handle_update(callback)
+        assert store.summary()["usdt"] == "200"
+        assert store.summary()["p2p_deposit_count"] == 1
+
+        # A repeated tap or old Telegram button cannot credit the same deposit twice.
+        bot.handle_update(callback)
+        assert store.summary()["usdt"] == "200"
+        assert store.summary()["p2p_deposit_count"] == 1
+    finally:
+        bot.close()
+
+
+def test_telegram_balance_edit_button_workflow_updates_all_asset_balances(
+    monkeypatch, tmp_path
+):
+    from quant_okx.portfolio_store import PortfolioStore
+    from quant_okx.telegram_bot import TelegramQuantBot
+
+    store = PortfolioStore(tmp_path / "portfolio.json")
+    bot = TelegramQuantBot(
+        "123456:fake-token",
+        {321},
+        news_store=tmp_path / "news.jsonl",
+        portfolio_store=store,
+    )
+    sent = []
+    monkeypatch.setattr(bot, "send_text", lambda chat_id, text, **kwargs: sent.append((chat_id, text, kwargs)))
+    try:
+        bot.handle_update({
+            "message": {
+                "chat": {"id": 321, "type": "private"},
+                "from": {"id": 321},
+                "text": "/editbalances",
+            }
+        })
+        bot.handle_update({
+            "message": {
+                "chat": {"id": 321, "type": "private"},
+                "from": {"id": 321},
+                "text": "USDT=50 BTC=0.001 BTC_AVG=90000 ETH=0.2 ETH_AVG=3000 SOL=2 SOL_AVG=150",
+            }
+        })
+        summary = store.summary()
+        assert summary["usdt"] == "50"
+        assert summary["holdings"]["BTC"]["quantity"] == "0.001"
+        assert summary["holdings"]["ETH"]["average_entry_price_usdt"] == "3000"
+        assert summary["holdings"]["SOL"]["quantity"] == "2"
+        assert not bot.pending_flows
+    finally:
+        bot.close()
+
+
+def test_account_recommendation_formatter_shows_rust_strategy_and_reference_prices():
+    from quant_okx.telegram_bot import format_account_recommendations
+
+    message = format_account_recommendations({
+        "bar": "4H",
+        "last_candle_utc": "2026-11-27T12:00:00Z",
+        "available_usdt": 500,
+        "deployment_cap_usdt": 250,
+        "primary_strategy_allocated_usdt": 100,
+        "dca_budget_allocated_usdt": 25,
+        "unallocated_usdt_reserve": 375,
+        "recommendations": [{
+            "instrument": "BTC-USDT",
+            "strategy": "GRID",
+            "regime": "range_or_transition",
+            "quant_score": 20,
+            "confidence_pct": 80,
+            "allocation_usdt": 100,
+            "entry_reference_price": 90000,
+            "estimated_quantity_before_exchange_rounding": 0.0011,
+            "risk_gate": "RESEARCH_GRID_ONLY",
+            "grid_levels": [{
+                "level": 1, "buy_price": 89500, "take_profit_price": 90000,
+                "allocation_usdt": 100,
+            }],
+            "dca_budget_usdt": 25,
+            "dca": {
+                "execution_gate": "MANUAL_REVIEW_ONLY",
+                "number_of_levels": 1,
+                "planned_budget_usdt": 25,
+                "levels": [{"level": 1, "price": 88000, "allocation_usdt": 25}],
+            },
+        }],
+        "market_errors": [],
+    })
+    assert "GRID" in message
+    assert "90,000.0000 USDT" in message
+    assert "89500.0000" in message
+    assert "USDT dự trữ" in message
+    assert "không phải lệnh đã đặt" in message

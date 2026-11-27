@@ -747,3 +747,19 @@ Lịch sử AI lưu tại `data/ai_forecasts.jsonl` và được .gitignore lo�
 python -m pytest tests/test_probability_engine.py tests/test_ai_forecasts.py -q
 python -m pytest -q
 ```
+
+
+### Kiểm định dự báo sau khi hết hạn — Brier score
+
+Mỗi lần chạy engine, các xác suất BTC/ETH/SOL theo từng horizon được lưu vào `data/forecast_predictions.jsonl` với giá tham chiếu, thời điểm phát hành, thời điểm mục tiêu, nguồn mô hình và ID duy nhất. Khi horizon đã kết thúc, có thể chạy:
+- Telegram: `/forecast-score`
+- CLI: `python -m quant_okx.cli --forecast-score`
+
+Bộ chấm điểm lấy nến OKX đã đóng đầu tiên tại hoặc sau thời điểm mục tiêu, rồi ghi kết quả vào `data/forecast_outcomes.jsonl`. Các thống kê theo nguồn/AI/tài sản/horizon gồm:
+- Brier score: trung bình `(p - outcome)^2`, càng thấp càng tốt; 0 là dự báo xác suất hoàn hảo trên mẫu đã chấm.
+- Directional accuracy: tỷ lệ dự báo đúng hướng khi dùng ngưỡng xác suất 50%.
+- Expected calibration error và các nhóm xác suất 10% để so xác suất dự báo với tỷ lệ tăng thực tế.
+
+Các dự báo chưa tới ngày mục tiêu vẫn pending. Nếu dữ liệu lịch sử hiện có không bao phủ mục tiêu thì bỏ qua, không tự lấy nến gần nhất để thay thế. Với dự báo AI, cần AI trả thêm `bar` và `reference_price` đúng theo dữ liệu engine để được ghi vào sổ chấm điểm; nếu thiếu, vẫn lưu bản phân tích AI nhưng không tự chấm điểm đó.
+
+Chú ý: cần tích lũy nhiều dự báo độc lập qua nhiều chế độ thị trường mới có thể đánh giá đáng tin. Một vài kết quả đúng không chứng minh độ chính xác 100%, và Brier thấp trong quá khứ không bảo đảm tương lai.

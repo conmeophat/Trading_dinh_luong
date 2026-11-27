@@ -100,6 +100,8 @@ def analyze_account_portfolio(
                 "average_entry_price": float(average_entry),
                 "current_quantity": float(quantity),
                 "dca_execution_gate": dca_probe.get("execution_gate"),
+                "raw_action_before_pnl_gate": quant.get("raw_action_before_pnl_gate", quant["action"]),
+                "sell_gate": quant.get("sell_gate", {"status": "NO_OPEN_POSITION"}),
                 "last_candle_utc": brain["last_candle_utc"],
             })
         except Exception as exc:
@@ -172,12 +174,23 @@ def analyze_account_portfolio(
             key: item[key]
             for key in (
                 "instrument", "current_price", "quant_score", "confidence_pct",
-                "regime", "action", "selected_strategy", "overall_gate",
-                "darvas_status", "grid_status", "last_candle_utc",
+                "regime", "action", "raw_action_before_pnl_gate", "sell_gate",
+                "selected_strategy", "overall_gate", "darvas_status", "grid_status",
+                "last_candle_utc",
             )
         }
         for item in market_candidates
     ]
+    candidate_by_instrument = {
+        item["instrument"]: item for item in market_candidates
+    }
+    for recommendation in allocation["recommendations"]:
+        candidate = candidate_by_instrument.get(recommendation["instrument"], {})
+        recommendation["quant_action"] = candidate.get("action", "HOLD")
+        recommendation["raw_quant_action"] = candidate.get(
+            "raw_action_before_pnl_gate", candidate.get("action", "HOLD")
+        )
+        recommendation["sell_gate"] = candidate.get("sell_gate", {"status": "NO_OPEN_POSITION"})
     allocation["market_errors"] = market_errors
     allocation["account_balances"] = {
         "USDT": balances.get("USDT", "0"),

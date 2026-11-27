@@ -926,6 +926,47 @@ mod tests {
     }
 
     #[test]
+    fn close_position_refuses_minus_0000001_percent_loss() {
+        let quantity = dec("1", "quantity").unwrap();
+        let entry_price = dec("100", "entry").unwrap();
+        let entry_fee = dec("0.1", "entry_fee").unwrap();
+        let entry_cost = quantity * entry_price + entry_fee;
+        let tiny_loss_pct = dec("-0.000001", "tiny loss pct").unwrap();
+        let exit_price = (entry_cost + entry_cost * tiny_loss_pct / HUNDRED)
+            / dec("0.999", "net sell multiplier").unwrap();
+
+        let mut position = Some(Position {
+            quantity,
+            entry_price,
+            entry_fee,
+            entry_cost,
+            entry_timestamp: "2026-01-01T00:00:00Z".to_string(),
+        });
+        let mut cash = dec("500", "cash").unwrap();
+        let initial_cash = cash;
+        let mut total_fees = ZERO;
+        let mut trades = Vec::new();
+
+        let result = close_position(
+            &mut position,
+            &mut cash,
+            &mut total_fees,
+            &mut trades,
+            exit_price,
+            "2026-01-02T00:00:00Z",
+            "test tiny loss",
+            dec("0.001", "fee").unwrap(),
+            dec("1.5", "profit floor").unwrap(),
+        );
+
+        assert!(result.is_err());
+        assert!(position.is_some(), "losing position must remain open");
+        assert_eq!(cash, initial_cash, "cash must not move on blocked sell");
+        assert_eq!(total_fees, ZERO, "no exit fee is charged for a blocked sell");
+        assert!(trades.is_empty(), "blocked sell must not enter the trade ledger");
+    }
+
+    #[test]
     fn ema_requires_full_warmup_period() {
         let values = vec![1.0, 2.0, 3.0, 4.0, 5.0];
         let result = ema(&values, 3);

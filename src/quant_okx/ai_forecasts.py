@@ -207,7 +207,7 @@ DỮ LIỆU ENGINE VÀ BỐI CẢNH THỊ TRƯỜNG
 {compact}
 
 NGUYÊN TẮC NGHIÊN CỨU
-1. Tự kiểm tra dữ liệu giá và thời điểm, không giả định dữ liệu đầu vào vẫn còn mới.
+1. Tự kiểm tra tin tức và dữ liệu mới; giữ as_of đúng bằng thời điểm gốc của engine để reference_price và kết quả được chấm cùng một mốc.
 2. Phân biệt xác suất giá đóng cửa cao hơn giá hiện tại tại đúng hạn với xác suất chạm một mức giá trong kỳ.
 3. Không biến confidence của mô hình, điểm kỹ thuật, volume, Wyckoff hoặc Benner thành xác suất.
 4. Wyckoff là diễn giải giá-volume và có thể chỉ rõ sau sự kiện; nêu những dấu hiệu xác nhận và vô hiệu.

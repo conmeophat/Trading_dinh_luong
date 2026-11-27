@@ -366,8 +366,7 @@ class TelegramQuantBot:
         if chat.get("type") != "private":
             return
         user_id = sender.get("id")
-        if not isinstance(user_id, int) or user_id not in self.allowed_user_ids:
-            LOG.warning("Ignored message from non-allowed Telegram user")
+        if not isinstance(user_id, int):
             return
 
         chat_id = chat.get("id")
@@ -375,21 +374,35 @@ class TelegramQuantBot:
             return
         text = message.get("text")
         if not isinstance(text, str) or not text.strip():
-            self.send_text(chat_id, "Bot hiện chỉ xử lý tin nhắn văn bản. Gõ /help.")
+            if user_id in self.allowed_user_ids:
+                self.send_text(chat_id, "Bot hiện chỉ xử lý tin nhắn văn bản. Gõ /help.")
             return
 
         command, argument = parse_command(text)
-        # This bootstrap command reveals only the sender's own ID.
-        if command == "whoami":
-            self.send_text(
-                chat_id,
-                f"Telegram user ID của tài khoản này: {user_id}\n"
-                "Hãy đặt TELEGRAM_ALLOWED_USER_IDS bằng số này rồi khởi động lại bot.",
-            )
+
+        # Bootstrap mode: when the allowlist is empty, expose only the sender's
+        # own numeric ID so the owner can configure TELEGRAM_ALLOWED_USER_IDS.
+        # No market data, news history or other bot commands are accessible yet.
+        if not self.allowed_user_ids:
+            if command == "whoami":
+                self.send_text(
+                    chat_id,
+                    f"Telegram user ID của tài khoản này: {user_id}\\n"
+                    "Hãy đặt TELEGRAM_ALLOWED_USER_IDS bằng số này rồi khởi động lại bot.",
+                )
             return
 
         if user_id not in self.allowed_user_ids:
             LOG.warning("Ignored message from non-allowed Telegram user")
+            return
+
+        # An allowlisted owner can also confirm their own ID after setup.
+        if command == "whoami":
+            self.send_text(
+                chat_id,
+                f"Telegram user ID của tài khoản này: {user_id}\\n"
+                "Tài khoản này đã nằm trong TELEGRAM_ALLOWED_USER_IDS.",
+            )
             return
 
         if command:

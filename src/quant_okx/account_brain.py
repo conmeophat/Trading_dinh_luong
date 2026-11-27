@@ -36,11 +36,11 @@ def analyze_account_portfolio(
         raise ValueError("Sổ tài sản có số dư USDT âm; hãy đối soát lại.")
 
     effective_bar = (bar or settings.bar).upper()
-    effective_limit = candle_limit or settings.candle_limit
+    effective_limit = candle_limit
     if effective_bar not in {"1H", "4H", "1D"}:
         raise ValueError("Khung nến chỉ nhận 1H, 4H hoặc 1D.")
-    if not 60 <= effective_limit <= 300:
-        raise ValueError("Cần lấy từ 60 đến 300 nến đã đóng.")
+    if effective_limit is not None and not 60 <= effective_limit <= 100000:
+        raise ValueError("candle_limit phải từ 60 đến 100.000; bỏ trống để lấy toàn bộ lịch sử.")
     if not 0 < max_deploy_pct <= 0.75:
         raise ValueError("max_deploy_pct phải nằm trong (0, 0.75].")
     if not 0 < max_asset_pct <= 0.50:
@@ -61,8 +61,8 @@ def analyze_account_portfolio(
         average_entry = Decimal(str(holding.get("average_entry_price_usdt", "0")))
 
         try:
-            candles = client.get_candles(
-                instrument, effective_bar, effective_limit, closed_only=True
+            candles = client.get_history_candles(
+                instrument, effective_bar, limit=effective_limit, closed_only=True
             )
             if len(candles) < 60:
                 raise RuntimeError(
@@ -153,6 +153,17 @@ def analyze_account_portfolio(
             recommendation["dca_error"] = str(exc)
 
     allocation["bar"] = effective_bar
+    allocation["history_collection"] = {
+        instrument: {
+            "rows": len(frame),
+            "history_complete": frame.attrs.get("history_complete"),
+            "safety_cap_reached": frame.attrs.get("history_safety_cap_reached", False),
+            "oldest_candle": str(frame.iloc[0]["timestamp"]),
+            "newest_candle": str(frame.iloc[-1]["timestamp"]),
+            "mode": frame.attrs.get("history_mode", "unknown"),
+        }
+        for instrument, frame in candle_cache.items()
+    }
     allocation["last_candle_utc"] = max(
         item["last_candle_utc"] for item in market_candidates
     )

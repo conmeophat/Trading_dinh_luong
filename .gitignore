@@ -38,3 +38,7 @@ Thumbs.db
 
 # Manual AI probability forecasts (personal research history)
 /data/ai_forecasts.jsonl
+
+# Forecast tracking history (contains personal model/AI forecast records)
+/data/forecast_predictions.jsonl
+/data/forecast_outcomes.jsonl

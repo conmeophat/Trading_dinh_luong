@@ -5,12 +5,22 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import sys
 from dataclasses import replace
+from pathlib import Path
 
 from .backtest import run_backtest
 from .config import load_settings
 from .event_study import halving_event_study, halving_phase_forward_returns, load_ohlcv_csv
 from .halving_cycle import add_halving_features, context_for_asset, get_current_halving_context
+from .news_intelligence import (
+    DEFAULT_STORE,
+    NewsScoreError,
+    build_news_prompt,
+    import_ai_assessment,
+    load_latest_assessment,
+    news_context_for_asset,
+)
 from .okx_client import OKXPublicClient
 from .quant_factors import add_quant_factors, factor_snapshot
 
@@ -26,6 +36,28 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="CSV lịch sử BTC daily (timestamp, open, high, low, close, volume) cho Halving Event Study",
     )
+    parser.add_argument(
+        "--news-prompt",
+        action="store_true",
+        help="Tạo prompt nghiên cứu tin tức BTC/ETH/SOL để dán vào ChatGPT bản web.",
+    )
+    parser.add_argument(
+        "--import-news-score",
+        default=None,
+        metavar="FILE|-",
+        help="Nhập khối điểm AI từ file UTF-8; dùng dấu - để đọc nội dung từ stdin.",
+    )
+    parser.add_argument(
+        "--news-store",
+        default=str(DEFAULT_STORE),
+        help=f"Đường dẫn lưu lịch sử điểm AI (mặc định: {DEFAULT_STORE}).",
+    )
+    parser.add_argument(
+        "--news-max-age-hours",
+        type=float,
+        default=6.0,
+        help="Tuổi tối đa của điểm tin tức để được đánh dấu đủ mới (mặc định 6 giờ).",
+    )
     return parser.parse_args()
 
 
@@ -35,8 +67,50 @@ def _finite_or_none(value: float | None) -> float | None:
     return float(value) if math.isfinite(float(value)) else None
 
 
+def _handle_news_commands(args: argparse.Namespace) -> bool:
+    if args.news_prompt and args.import_news_score is not None:
+        raise NewsScoreError("Chỉ chọn một trong --news-prompt hoặc --import-news-score.")
+
+    if args.news_prompt:
+        print(build_news_prompt(args.news_store))
+        return True
+
+    if args.import_news_score is not None:
+        if args.import_news_score == "-":
+            pasted = sys.stdin.read()
+        else:
+            pasted = Path(args.import_news_score).read_text(encoding="utf-8")
+        assessment = import_ai_assessment(pasted, args.news_store)
+        print(json.dumps({
+            "status": "imported",
+            "store": args.news_store,
+            "as_of": assessment["as_of"],
+            "as_of_source": assessment["as_of_source"],
+            "scores": {
+                asset: {
+                    "score": item["score"],
+                    "confidence": item["confidence"],
+                    "factor_breakdown_complete": item["factor_breakdown_complete"],
+                    "integrity_ok": item["integrity_ok"],
+                }
+                for asset, item in assessment["scores"].items()
+            },
+            "coverage_pct": assessment["coverage_pct"],
+            "note": (
+                "Đã lưu lịch sử. Điểm được hiển thị trong báo cáo nghiên cứu; "
+                "không tự thay đổi BUY/SELL/HOLD hoặc gửi lệnh."
+            ),
+        }, ensure_ascii=False, indent=2))
+        return True
+
+    return False
+
+
 def main() -> None:
     args = parse_args()
+    if _handle_news_commands(args):
+        return
+
     settings = load_settings()
     bar = (args.bar if args.bar is not None else settings.bar).upper()
     limit = args.limit if args.limit is not None else settings.candle_limit
@@ -56,6 +130,7 @@ def main() -> None:
     )
     settings.validate()
 
+    latest_news, skipped_news_records = load_latest_assessment(args.news_store)
     bars_per_year = {"1H": 365 * 24, "4H": 365 * 6, "1D": 365}[settings.bar]
     client = OKXPublicClient(settings.base_url)
     halving_context = get_current_halving_context()
@@ -83,12 +158,35 @@ def main() -> None:
         )
         signal = result.latest_signal
         latest = candles_with_cycle.iloc[-1]
+        asset = instrument.split("-")[0]
+        news_context = (
+            news_context_for_asset(
+                latest_news,
+                asset,
+                max_age_hours=args.news_max_age_hours,
+            )
+            if asset in {"BTC", "ETH", "SOL"}
+            else {
+                "score": None,
+                "status": "unsupported_asset",
+                "eligible_as_context": False,
+                "reason": "News scoring is configured for BTC, ETH and SOL only.",
+            }
+        )
         output.append({
             "instrument": instrument,
             "market": "OKX Spot",
             "bar": settings.bar,
             "candles": len(candles),
             "last_candle_utc": str(candles.iloc[-1]["timestamp"]),
+            "news_intelligence": {
+                **news_context,
+                "role": "research_context_only",
+                "note": (
+                    "Điểm AI không thay đổi tín hiệu Rust BUY/SELL/HOLD, sizing, "
+                    "quy tắc không bán lỗ hoặc gửi lệnh."
+                ),
+            },
             "halving_cycle": {
                 **context_for_asset(halving_context, instrument),
                 "phase_at_last_candle": str(latest["halving_phase"]),
@@ -141,6 +239,14 @@ def main() -> None:
             "Daily return target is a benchmark, not a guarantee. No-loss selling can keep "
             "capital locked in a falling asset indefinitely; marked-to-market equity can fall."
         ),
+        "news_intelligence": {
+            "latest_assessment_as_of": latest_news.get("as_of") if latest_news else None,
+            "latest_assessment_imported_at": latest_news.get("imported_at") if latest_news else None,
+            "max_age_hours": args.news_max_age_hours,
+            "malformed_history_records_skipped": skipped_news_records,
+            "mode": "manual_chatgpt_web_prompt_and_import",
+            "strategy_effect": "none",
+        },
         "assets": output,
     }
     if args.btc_daily_csv:

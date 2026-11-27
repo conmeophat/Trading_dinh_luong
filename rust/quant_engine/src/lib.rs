@@ -953,6 +953,21 @@ fn ordinal_to_date(ordinal: i64) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
+fn suppress_sell_signal(
+    signal: &mut SignalOutput,
+    net_pnl: Decimal,
+    net_return_pct: Decimal,
+    min_profit_pct: Decimal,
+) {
+    let reason = format!(
+        "SELL bị chặn: PNL ròng sau phí hiện tại là {net_pnl} USDT ({net_return_pct:.4}%), chưa đạt ngưỡng +{min_profit_pct}%. Giữ HOLD; không phát tín hiệu bán."
+    );
+    signal.action = "HOLD".to_string();
+    signal.reason = reason.clone();
+    signal.quant_model.action = "HOLD".to_string();
+    signal.quant_model.reason = reason;
+}
+
 fn backtest(
     candles: &[Candle],
     opens: &[f64],
@@ -1053,7 +1068,27 @@ fn backtest(
             continue;
         }
         let next_open = dec_from_f64(opens[index + 1], "next_open")?;
-        let signal = signal_at(index, candles, closes, indicators, advanced, position.is_some());
+        let mut signal = signal_at(index, candles, closes, indicators, advanced, position.is_some());
+        if signal.action == "SELL" {
+            if let Some(pos) = position.clone() {
+                let (allowed, net_pnl, net_return) = exit_is_allowed(
+                    pos.quantity, pos.entry_price, pos.entry_fee, next_open, fee, min_profit
+                )?;
+                if !allowed {
+                    if net_pnl <= ZERO {
+                        blocked_loss_sells += 1;
+                    } else {
+                        blocked_below_target_sells += 1;
+                    }
+                    suppress_sell_signal(&mut signal, net_pnl, net_return, min_profit);
+                }
+            } else {
+                signal.action = "HOLD".to_string();
+                signal.reason = "SELL bị chặn: không có vị thế và dữ liệu PNL để kiểm tra.".to_string();
+                signal.quant_model.action = "HOLD".to_string();
+                signal.quant_model.reason = signal.reason.clone();
+            }
+        }
 
         if signal.action == "BUY" && position.is_none() {
             let Some(atr) = indicators.atr[index] else { continue };
@@ -1110,21 +1145,12 @@ fn backtest(
                 entry_timestamp: candles[index + 1].timestamp.clone(),
             });
         } else if signal.action == "SELL" {
-            if let Some(pos) = position.clone() {
-                let (allowed, net_pnl, net_return) = exit_is_allowed(
-                    pos.quantity, pos.entry_price, pos.entry_fee, next_open, fee, min_profit
+            if position.is_some() {
+                close_position(
+                    &mut position, &mut cash, &mut total_fees, &mut trades,
+                    next_open, &candles[index + 1].timestamp,
+                    "Strategy SELL signal (profit guard passed)", fee, min_profit,
                 )?;
-                if allowed {
-                    close_position(
-                        &mut position, &mut cash, &mut total_fees, &mut trades,
-                        next_open, &candles[index + 1].timestamp,
-                        "Strategy SELL signal (profit guard passed)", fee, min_profit,
-                    )?;
-                } else if net_pnl <= ZERO {
-                    blocked_loss_sells += 1;
-                } else if net_return < min_profit {
-                    blocked_below_target_sells += 1;
-                }
             }
         }
     }
@@ -1436,11 +1462,68 @@ fn evaluate_signal_json(candles_json: &str, in_position: bool) -> PyResult<Strin
     }).collect();
     let indicators = calculate_indicators(&highs, &lows, &closes);
     let advanced = calculate_advanced_indicators(&highs, &lows, &closes, &volumes);
-    let signal = signal_at(
+    let mut signal = signal_at(
         closes.len() - 1, &candles, &closes, &indicators, &advanced, in_position
     );
+    if in_position && signal.action == "SELL" {
+        // This legacy API does not receive entry price/quantity, so it must fail closed.
+        signal.action = "HOLD".to_string();
+        signal.reason = "SELL bị chặn: chưa cung cấp giá vốn và số lượng để xác minh PNL ròng tối thiểu +1,5%.".to_string();
+        signal.quant_model.action = "HOLD".to_string();
+        signal.quant_model.reason = signal.reason.clone();
+    }
     serde_json::to_string(&signal)
         .map_err(|err| PyValueError::new_err(format!("Cannot serialize signal: {err}")))
+}
+
+#[pyfunction]
+fn evaluate_position_signal_json(
+    candles_json: &str,
+    quantity: &str,
+    entry_price: &str,
+    fee_rate: &str,
+    min_profit_pct: &str,
+) -> PyResult<String> {
+    let candles: Vec<Candle> = serde_json::from_str(candles_json)
+        .map_err(|err| PyValueError::new_err(format!("Invalid candles JSON: {err}")))?;
+    let (opens, highs, lows, closes) = parse_candles(&candles).map_err(PyValueError::new_err)?;
+    if closes.len() < 2 {
+        return Err(PyValueError::new_err("Need at least two candles to evaluate a position signal."));
+    }
+    let q = dec(quantity, "quantity").map_err(PyValueError::new_err)?;
+    let entry = dec(entry_price, "entry_price").map_err(PyValueError::new_err)?;
+    let fee = dec(fee_rate, "fee_rate").map_err(PyValueError::new_err)?;
+    let hurdle = dec(min_profit_pct, "min_profit_pct").map_err(PyValueError::new_err)?;
+    if q <= ZERO || entry <= ZERO {
+        return Err(PyValueError::new_err("Position quantity and entry price must be positive."));
+    }
+    if hurdle < dec("1.5", "minimum profit floor").map_err(PyValueError::new_err)? {
+        return Err(PyValueError::new_err("Minimum net profit floor cannot be below +1.5%."));
+    }
+    let entry_fee = q * entry * fee;
+    let volumes: Vec<f64> = candles.iter().map(|candle| {
+        candle.volume.as_deref()
+            .and_then(|raw| raw.parse::<f64>().ok())
+            .filter(|value| value.is_finite() && *value >= 0.0)
+            .unwrap_or(0.0)
+    }).collect();
+    let indicators = calculate_indicators(&highs, &lows, &closes);
+    let advanced = calculate_advanced_indicators(&highs, &lows, &closes, &volumes);
+    let mut signal = signal_at(
+        closes.len() - 1, &candles, &closes, &indicators, &advanced, true
+    );
+    if signal.action == "SELL" {
+        let current_price = dec_from_f64(*closes.last().unwrap_or(&0.0), "current_close")
+            .map_err(PyValueError::new_err)?;
+        let (allowed, net_pnl, net_return) =
+            exit_is_allowed(q, entry, entry_fee, current_price, fee, hurdle)
+                .map_err(PyValueError::new_err)?;
+        if !allowed {
+            suppress_sell_signal(&mut signal, net_pnl, net_return, hurdle);
+        }
+    }
+    serde_json::to_string(&signal)
+        .map_err(|err| PyValueError::new_err(format!("Cannot serialize position signal: {err}")))
 }
 
 #[pyfunction]
@@ -2603,6 +2686,7 @@ fn _rust_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(analyze_candles, m)?)?;
     m.add_function(wrap_pyfunction!(indicators_json, m)?)?;
     m.add_function(wrap_pyfunction!(evaluate_signal_json, m)?)?;
+    m.add_function(wrap_pyfunction!(evaluate_position_signal_json, m)?)?;
     m.add_function(wrap_pyfunction!(exit_metrics, m)?)?;
     m.add_function(wrap_pyfunction!(minimum_exit_price_py, m)?)?;
     m.add_function(wrap_pyfunction!(exit_is_allowed_py, m)?)?;

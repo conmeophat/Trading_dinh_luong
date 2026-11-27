@@ -12,6 +12,7 @@ DEFAULT_STORE = Path("data/ai_forecasts.jsonl")
 PROVIDERS = {"chatgpt", "deepseek", "gemini"}
 ASSETS = {"BTC", "ETH", "SOL"}
 HORIZONS = {"1d", "7d", "30d", "90d"}
+BARS = {"1H", "4H", "1D"}
 
 
 class AIForecastError(ValueError):
@@ -70,12 +71,24 @@ def parse_ai_forecast(text: str, *, imported_at: datetime | None = None) -> dict
             raise AIForecastError(f"{asset}/{horizon} thiếu probability_up.") from exc
         if not 0.0 <= probability <= 1.0:
             raise AIForecastError(f"{asset}/{horizon}: probability_up phải nằm trong [0,1].")
+        bar = str(item.get("bar", "")).upper()
+        if bar and bar not in BARS:
+            raise AIForecastError(f"Khung nến không hợp lệ cho {asset}/{horizon}: {bar}.")
         forecast = {
             "asset": asset,
             "horizon": horizon,
             "probability_up": probability,
             "probability_down": 1.0 - probability,
+            **({"bar": bar} if bar else {}),
         }
+        if item.get("reference_price") is not None:
+            try:
+                reference_price = float(item["reference_price"])
+            except (TypeError, ValueError) as exc:
+                raise AIForecastError(f"reference_price của {asset}/{horizon} phải là số.") from exc
+            if not (reference_price > 0 and reference_price < float("inf")):
+                raise AIForecastError(f"reference_price của {asset}/{horizon} phải hữu hạn và dương.")
+            forecast["reference_price"] = reference_price
         for field in ("price_p10", "price_median", "price_p90", "confidence_pct"):
             if item.get(field) is not None:
                 try:
@@ -209,7 +222,9 @@ Trả lời phân tích chi tiết trước. Cuối cùng xuất đúng một JS
   "forecasts": [
     {{
       "asset": "BTC",
+      "bar": "4H",
       "horizon": "1d",
+      "reference_price": null,
       "probability_up": 0.53,
       "price_p10": null,
       "price_median": null,
@@ -220,7 +235,7 @@ Trả lời phân tích chi tiết trước. Cuối cùng xuất đúng một JS
     }}
   ]
 }}
-Tạo đủ 12 dòng forecasts: BTC/ETH/SOL nhân với 1d/7d/30d/90d. Dùng null cho mức giá không có cơ sở. Không dùng trường hợp 100% trừ khi là sự kiện toán học tất định; giá crypto không phải tất định. Đảm bảo JSON phân tích được bằng json.loads.
+Tạo đủ 12 dòng forecasts: BTC/ETH/SOL nhân với 1d/7d/30d/90d. Trường bar phải khớp khung nến trong dữ liệu engine. reference_price phải được sao chép chính xác từ current_price của đúng tài sản trong báo cáo engine; không được tự đoán. Dùng null cho mức giá không có cơ sở. Không dùng trường hợp 100% trừ khi là sự kiện toán học tất định; giá crypto không phải tất định. Đảm bảo JSON phân tích được bằng json.loads.
 """
 
 

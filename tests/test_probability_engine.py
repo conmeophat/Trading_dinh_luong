@@ -29,8 +29,9 @@ def test_forecast_returns_probabilities_and_quantiles():
     assert set(result["horizons"]) == {"1d", "7d", "30d", "90d"}
     for horizon in result["horizons"].values():
         summary = horizon["ensemble"]
-        assert 0 <= summary["probability_up"] <= 1
-        assert 0 <= summary["probability_down"] <= 1
+        assert 0 < summary["probability_up"] < 1
+        assert 0 < summary["probability_down"] < 1
+        assert summary["probability_up"] + summary["probability_down"] == pytest.approx(1.0)
         assert summary["price_quantiles_usdt"]["p10"] <= summary["price_quantiles_usdt"]["p50"]
         assert summary["price_quantiles_usdt"]["p50"] <= summary["price_quantiles_usdt"]["p90"]
 

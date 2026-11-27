@@ -9,9 +9,11 @@ from dataclasses import replace
 
 from .backtest import run_backtest
 from .config import load_settings
+from .event_study import halving_event_study, halving_phase_forward_returns, load_ohlcv_csv
 from .halving_cycle import add_halving_features, context_for_asset, get_current_halving_context
 from .indicators import add_indicators
 from .okx_client import OKXPublicClient
+from .quant_factors import add_quant_factors, factor_snapshot
 from .strategy import evaluate_signal
 
 
@@ -21,6 +23,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--limit", type=int, default=None, help="Number of recent candles (max 300)")
     parser.add_argument("--instruments", default=None, help="Comma-separated allowed pairs")
     parser.add_argument("--initial-cash", type=float, default=None, help="Backtest capital in USDT")
+    parser.add_argument(
+        "--btc-daily-csv",
+        default=None,
+        help="CSV lịch sử BTC daily (timestamp, open, high, low, close, volume) cho Halving Event Study",
+    )
     return parser.parse_args()
 
 
@@ -49,6 +56,7 @@ def main() -> None:
     )
     settings.validate()
 
+    bars_per_year = {"1H": 365 * 24, "4H": 365 * 6, "1D": 365}[settings.bar]
     client = OKXPublicClient(settings.base_url)
     halving_context = get_current_halving_context()
     output = []
@@ -63,6 +71,10 @@ def main() -> None:
 
         candles_with_cycle = add_halving_features(candles)
         enriched = add_indicators(candles_with_cycle)
+        factors = add_quant_factors(
+            candles,
+            bars_per_year=bars_per_year,
+        )
         signal = evaluate_signal(enriched)
         result = run_backtest(
             candles,
@@ -89,6 +101,7 @@ def main() -> None:
                     "it does not independently create BUY/SELL signals or alter position size."
                 ),
             },
+            "quant_factors": factor_snapshot(factors, instrument),
             "signal": {
                 "action": signal.action,
                 "reason": signal.reason,
@@ -106,7 +119,12 @@ def main() -> None:
             },
         })
 
-    print(json.dumps(output, ensure_ascii=False, indent=2, allow_nan=False))
+    report = {"assets": output}
+    if args.btc_daily_csv:
+        historical_btc = load_ohlcv_csv(args.btc_daily_csv)
+        report["btc_halving_event_study"] = halving_event_study(historical_btc)
+        report["btc_halving_phase_performance"] = halving_phase_forward_returns(historical_btc)
+    print(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False))
 
 
 if __name__ == "__main__":

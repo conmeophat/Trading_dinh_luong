@@ -723,8 +723,8 @@ Mỗi AI được hỏi độc lập. Bot tóm tắt median và độ phân tán
 ### Chạy bằng CLI
 
 ```powershell
-python -m quant_okx.cli --forecast --bar 4H --limit 300 --forecast-simulations 6000
-python -m quant_okx.cli --forecast-prompts --bar 4H --limit 300
+python -m quant_okx.cli --forecast --bar 4H --history-limit 2500 --forecast-simulations 6000
+python -m quant_okx.cli --forecast-prompts --bar 4H --history-limit 2500
 python -m quant_okx.cli --import-ai-forecast .\chatgpt_forecast.json
 python -m quant_okx.cli --ai-forecast-consensus
 ```
@@ -733,7 +733,7 @@ Lịch sử AI lưu tại `data/ai_forecasts.jsonl` và được .gitignore lo�
 
 ### Giới hạn dữ liệu và xác suất
 
-- Adapter hiện dùng tối đa 300 nến gần nhất cho mỗi lần chạy. Với 4H chỉ tương đương tối đa khoảng 50 ngày dữ liệu; không đại diện cho nhiều chu kỳ thị trường.
+- Forecast hiện lấy mặc định 2.500 nến lịch sử qua OKX history-candles (phân trang, tối đa 5.000 nến). Với 1D, dữ liệu có thể bao phủ nhiều năm; với 4H, 2.500 nến tương đương khoảng 416 ngày. Độ dài thực tế phụ thuộc lịch sử niêm yết của từng đồng và dữ liệu OKX còn lưu.
 - Wyckoff chỉ dùng một cửa sổ ngắn của nến có sẵn; cần lịch sử dài hơn và volume đáng tin cậy để đánh giá tốt hơn.
 - Event study halving hiện có bốn lần halving đã xảy ra; cỡ mẫu nhỏ và không thể suy ra chu kỳ tương lai tất định.
 - Polymarket/Kalshi có thể không có hợp đồng crypto phù hợp; hợp đồng có thanh khoản mỏng hoặc spread rộng có thể cho tín hiệu không đáng tin.

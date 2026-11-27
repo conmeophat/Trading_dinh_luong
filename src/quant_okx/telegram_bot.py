@@ -223,6 +223,8 @@ def format_quant_report(report: dict[str, Any]) -> str:
         regime = model.get("regime", "N/A")
         return_pct = _format_number(backtest.get("return_pct_marked_to_market"), 2, "%")
         drawdown = _format_number(backtest.get("max_drawdown_pct"), 2, "%")
+        sharpe = _format_number(backtest.get("annualized_sharpe_ratio"), 2)
+        sortino = _format_number(backtest.get("annualized_sortino_ratio"), 2)
         score = news.get("score")
         score_text = "N/A" if score is None else f"{float(score):+.1f}/100"
         lines.extend([
@@ -232,6 +234,7 @@ def format_quant_report(report: dict[str, Any]) -> str:
             f"  Regime: {regime}",
             f"  Giá đóng cửa: {close} | RSI14: {rsi}",
             f"  Backtest: {return_pct} | Max drawdown: {drawdown}",
+            f"  Sharpe (năm hóa): {sharpe} | Sortino (năm hóa): {sortino}",
             f"  AI news: {score_text} | {news.get('status', 'missing')}",
             "",
         ])

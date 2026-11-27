@@ -86,6 +86,8 @@ def parse_dca_arguments(argument: str) -> tuple[str, float, float, float]:
     from .dca import normalize_instrument
 
     parts = argument.split()
+    if parts and (parts[0].lower() == "/dca" or parts[0].lower().startswith("/dca@")):
+        parts = parts[1:]
     if len(parts) != 4:
         raise ValueError(
             "Cú pháp: /dca BTC GIÁ_VỐN_BQ SỐ_LƯỢNG_BTC NGÂN_SÁCH_USDT\n"

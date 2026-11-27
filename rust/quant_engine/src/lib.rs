@@ -106,6 +106,9 @@ struct BacktestOutput {
     mean_daily_return_pct: Option<f64>,
     best_daily_return_pct: Option<f64>,
     worst_daily_return_pct: Option<f64>,
+    daily_volatility_pct: Option<f64>,
+    annualized_sharpe_ratio: Option<f64>,
+    annualized_sortino_ratio: Option<f64>,
     max_drawdown_pct: f64,
 }
 
@@ -913,6 +916,9 @@ fn backtest(
             mean_daily_return_pct: None,
             best_daily_return_pct: None,
             worst_daily_return_pct: None,
+            daily_volatility_pct: None,
+            annualized_sharpe_ratio: None,
+            annualized_sortino_ratio: None,
             max_drawdown_pct: 0.0,
         });
     }
@@ -1082,6 +1088,29 @@ fn backtest(
     };
     let best_daily = daily_returns.iter().copied().reduce(f64::max);
     let worst_daily = daily_returns.iter().copied().reduce(f64::min);
+    let daily_volatility = if daily_observations >= 2 {
+        let variance = daily_returns.iter()
+            .map(|value| (value - mean_daily.unwrap_or(0.0)).powi(2))
+            .sum::<f64>() / (daily_observations - 1) as f64;
+        Some(variance.max(0.0).sqrt())
+    } else {
+        None
+    };
+    let annualized_sharpe = daily_volatility
+        .filter(|volatility| *volatility > 0.0)
+        .map(|volatility| mean_daily.unwrap_or(0.0) / volatility * 365.0_f64.sqrt());
+    let downside_deviation = if daily_observations > 0 {
+        Some((
+            daily_returns.iter()
+                .map(|value| value.min(0.0).powi(2))
+                .sum::<f64>() / daily_observations as f64
+        ).sqrt())
+    } else {
+        None
+    };
+    let annualized_sortino = downside_deviation
+        .filter(|deviation| *deviation > 0.0)
+        .map(|deviation| mean_daily.unwrap_or(0.0) / deviation * 365.0_f64.sqrt());
 
     let mut running_peak = initial_cash;
     let mut max_drawdown = ZERO;
@@ -1118,6 +1147,9 @@ fn backtest(
         mean_daily_return_pct: mean_daily,
         best_daily_return_pct: best_daily,
         worst_daily_return_pct: worst_daily,
+        daily_volatility_pct: daily_volatility,
+        annualized_sharpe_ratio: annualized_sharpe,
+        annualized_sortino_ratio: annualized_sortino,
         max_drawdown_pct: f64_from_dec(max_drawdown),
     })
 }

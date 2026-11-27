@@ -102,7 +102,7 @@ def _distribution_summary(
     raw_up = float(np.mean(simple_returns > 0.0))
     smoothed_up = (float(np.count_nonzero(simple_returns > 0.0)) + 0.5) / (sample_count + 1.0)
 
-    def smoothed_event_probability(condition: np.ndarray)
+    def smoothed_event_probability(condition: np.ndarray) -> float:
         return (float(np.count_nonzero(condition)) + 0.5) / (sample_count + 1.0)
 
     return {
@@ -541,10 +541,12 @@ def format_probability_forecast(report: dict[str, Any]) -> str:
         rust = item.get("rust_quant_context") or {}
         wyckoff = item.get("wyckoff_context") or {}
         scalp = item.get("scalp_gate") or {}
+        scalp_expected = scalp.get("expected_net_return_after_fees_pct")
+        scalp_expected_text = "N/A" if scalp_expected is None else f"{float(scalp_expected):.2f}%"
         lines.extend([
             f"  Scalp 1 ngày: {scalp.get('status', 'N/A')}",
             f"    P(PNL ròng >= +1,5% sau phí): {float(scalp.get('probability_net_return_at_least_target', 0))*100:.1f}%"
-            f" | E[PNL ròng]: {_format_number(scalp.get('expected_net_return_after_fees_pct'), 2, '%')}",
+            f" | E[PNL ròng]: {scalp_expected_text}",
             f"  Rust Quant: {rust.get('action', 'N/A')} | điểm {rust.get('score', 'N/A')}"
             f" | regime {rust.get('regime', 'N/A')}",
             f"  Wyckoff heuristic: {wyckoff.get('label', 'N/A')}"

@@ -312,6 +312,13 @@ def forecast_from_candles(
         "current_price": current_price,
         "history_candles": int(len(candles)),
         "history_returns": int(log_returns.size),
+        "history_limit_requested": int(len(candles)),
+        "history_start_utc": str(candles.iloc[0].get("timestamp")),
+        "history_end_utc": str(candles.iloc[-1].get("timestamp")),
+        "history_span_days": round(
+            (pd.Timestamp(candles.iloc[-1]["timestamp"]) - pd.Timestamp(candles.iloc[0]["timestamp"])).total_seconds() / 86400.0,
+            2,
+        ),
         "simulations_per_horizon": simulations,
         "models": MODEL_WEIGHTS,
         "block_length_bars": block_length,
@@ -344,20 +351,22 @@ def forecast_asset(
     *,
     bar: str | None = None,
     candle_limit: int | None = None,
+    history_limit: int = 2500,
     simulations: int = 6000,
     include_prediction_markets: bool = True,
 ) -> dict[str, Any]:
-    """Fetch OKX candles and create one asset forecast plus public market context."""
+    """Fetch multiple years of OKX candles and create one asset forecast."""
+
     pair = instrument.upper()
     if pair not in ALLOWED_INSTRUMENTS:
         raise ValueError(f"Tài sản chưa được hỗ trợ: {pair}")
     settings = load_settings()
     effective_bar = (bar or settings.bar).upper()
-    limit = candle_limit or settings.candle_limit
-    if not 100 <= limit <= 300:
-        raise ValueError("forecast cần từ 100 đến 300 nến đã đóng.")
+    limit = candle_limit if candle_limit is not None else history_limit
+    if not 100 <= limit <= 5000:
+        raise ValueError("forecast cần từ 100 đến 5.000 nến lịch sử đã đóng.")
     client = OKXPublicClient(settings.base_url)
-    candles = client.get_candles(pair, effective_bar, limit, closed_only=True)
+    candles = client.get_history_candles(pair, effective_bar, limit, closed_only=True)
     if len(candles) < 100:
         raise RuntimeError(f"{pair}: chỉ có {len(candles)} nến đã đóng; cần ít nhất 100.")
     result = forecast_from_candles(
@@ -376,6 +385,7 @@ def forecast_all_assets(
     *,
     bar: str | None = None,
     candle_limit: int | None = None,
+    history_limit: int = 2500,
     simulations: int = 6000,
 ) -> dict[str, Any]:
     reports = []
@@ -384,7 +394,8 @@ def forecast_all_assets(
         try:
             reports.append(forecast_asset(
                 instrument, bar=bar, candle_limit=candle_limit,
-                simulations=simulations, include_prediction_markets=True
+                history_limit=history_limit, simulations=simulations,
+                include_prediction_markets=True
             ))
         except Exception as exc:
             errors.append({"instrument": instrument, "error": str(exc)})

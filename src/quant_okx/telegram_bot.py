@@ -15,6 +15,7 @@ import re
 import subprocess
 import sys
 import time
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,8 @@ import httpx
 
 from .dca import calculate_dca_plan, normalize_instrument
 from .portfolio_brain import calculate_portfolio_brain
+from .account_brain import analyze_account_portfolio
+from .portfolio_store import ASSETS as PORTFOLIO_ASSETS, PortfolioStore, PortfolioStoreError
 from .news_intelligence import (
     DEFAULT_STORE,
     NewsScoreError,
@@ -106,6 +109,164 @@ def parse_dca_arguments(argument: str) -> tuple[str, float, float, float]:
     return instrument, average_entry, quantity, budget
 
 
+
+
+BALANCE_FIELDS = ("USDT", "BTC", "BTC_AVG", "ETH", "ETH_AVG", "SOL", "SOL_AVG")
+
+
+def parse_positive_decimal(value: str, label: str) -> Decimal:
+    try:
+        number = Decimal(value.strip())
+    except (InvalidOperation, ValueError) as exc:
+        raise ValueError(f"{label} phải là số hợp lệ. Không dùng dấu phân tách hàng nghìn.") from exc
+    if not number.is_finite() or number <= 0:
+        raise ValueError(f"{label} phải lớn hơn 0 và là số hữu hạn.")
+    return number
+
+
+def parse_nonnegative_decimal(value: str, label: str) -> Decimal:
+    try:
+        number = Decimal(value.strip())
+    except (InvalidOperation, ValueError) as exc:
+        raise ValueError(f"{label} phải là số hợp lệ.") from exc
+    if not number.is_finite() or number < 0:
+        raise ValueError(f"{label} phải không âm và là số hữu hạn.")
+    return number
+
+
+def parse_balance_update(text: str) -> dict[str, Any]:
+    """Parse a complete seven-field OKX balance reconciliation message."""
+    values: dict[str, Decimal] = {}
+    for token in re.split(r"[\s,;]+", text.strip()):
+        if not token:
+            continue
+        if "=" not in token:
+            raise ValueError("Mỗi trường phải có dạng TEN_TRUONG=GIATRI.")
+        key, raw = token.split("=", 1)
+        key = key.upper()
+        if key not in BALANCE_FIELDS:
+            raise ValueError(f"Trường không hợp lệ: {key}.")
+        if key in values:
+            raise ValueError(f"Trường {key} bị nhập lặp.")
+        values[key] = parse_nonnegative_decimal(raw, key)
+
+    missing = set(BALANCE_FIELDS) - set(values)
+    if missing:
+        raise ValueError("Thiếu trường: " + ", ".join(sorted(missing)))
+    holdings: dict[str, dict[str, str]] = {}
+    for asset in PORTFOLIO_ASSETS:
+        quantity = values[asset]
+        average = values[f"{asset}_AVG"]
+        if quantity > 0 and average <= 0:
+            raise ValueError(f"{asset} đang có số dư; {asset}_AVG phải lớn hơn 0.")
+        holdings[asset] = {
+            "quantity": format(quantity, "f"),
+            "average_entry_price_usdt": format(average if quantity > 0 else Decimal("0"), "f"),
+        }
+    return {
+        "usdt": format(values["USDT"], "f"),
+        "holdings": holdings,
+    }
+
+
+def format_portfolio_summary(summary: dict[str, Any]) -> str:
+    """Format the manually reconciled account balances for Telegram."""
+    lines = [
+        "💼 SỔ TÀI SẢN OKX — SỐ LIỆU NHẬP/ĐỐI SOÁT",
+        f"USDT khả dụng theo sổ: {_format_number(summary.get('usdt'), 4, ' USDT')}",
+        f"Giá vốn USDT bình quân: {_format_number(summary.get('usdt_average_cost_vnd_per_usdt'), 2, ' VND/USDT')}",
+        "",
+    ]
+    for asset in PORTFOLIO_ASSETS:
+        item = summary.get("holdings", {}).get(asset, {})
+        lines.extend([
+            f"{asset}: {_format_number(item.get('quantity'), 8, ' ' + asset)}",
+            f"  Giá vốn bình quân: {_format_number(item.get('average_entry_price_usdt'), 4, ' USDT')}",
+        ])
+    latest = summary.get("latest_p2p_deposit")
+    lines.extend([
+        "",
+        f"Số giao dịch P2P đã lưu: {summary.get('p2p_deposit_count', 0)}",
+    ])
+    if latest:
+        lines.extend([
+            "Giao dịch P2P gần nhất:",
+            f"  Đã chuyển: {_format_number(latest.get('vnd_paid'), 0, ' VND')}",
+            f"  Tỷ giá: {_format_number(latest.get('vnd_per_usdt'), 2, ' VND/USDT')}",
+            f"  USDT cộng vào sổ: {_format_number(latest.get('usdt_credited_estimate'), 6, ' USDT')}",
+        ])
+    lines.extend([
+        "",
+        "Lưu ý: đây là sổ thủ công trên máy chủ chạy bot, không phải API số dư riêng tư từ OKX.",
+        "Sau khi P2P hoàn tất, hãy đối chiếu USDT thực tế. Dùng nút sửa số dư khi có chênh lệch.",
+    ])
+    return "\n".join(lines)
+
+
+def format_account_recommendations(report: dict[str, Any]) -> str:
+    """Render the account-wide Rust allocation and per-asset price plans."""
+    lines = [
+        "🧠 KẾ HOẠCH PHÂN BỔ DANH MỤC — RUST",
+        f"Khung nến: {report.get('bar', 'N/A')} | Cập nhật nến UTC: {report.get('last_candle_utc', 'N/A')}",
+        f"USDT khả dụng: {_format_number(report.get('available_usdt'), 4, ' USDT')}",
+        f"Trần triển khai: {_format_number(report.get('deployment_cap_usdt'), 2, ' USDT')}",
+        f"Ngân sách chiến lược chính: {_format_number(report.get('primary_strategy_allocated_usdt'), 2, ' USDT')}",
+        f"Ngân sách DCA: {_format_number(report.get('dca_budget_allocated_usdt'), 2, ' USDT')}",
+        f"USDT dự trữ: {_format_number(report.get('unallocated_usdt_reserve'), 2, ' USDT')}",
+        "",
+    ]
+    for item in report.get("recommendations", []):
+        instrument = item.get("instrument", "UNKNOWN")
+        asset = instrument.split("-", 1)[0]
+        lines.extend([
+            f"{asset} — {item.get('strategy', 'WAIT')}",
+            f"  Regime: {item.get('regime', 'N/A')} | Quant: {_format_number(item.get('quant_score'), 1)}/100"
+            f" | Confidence: {_format_number(item.get('confidence_pct'), 0, '%')}",
+        ])
+        if item.get("allocation_usdt", 0) > 0:
+            lines.extend([
+                f"  Vốn dự kiến: {_format_number(item.get('allocation_usdt'), 2, ' USDT')}",
+                f"  Giá tham chiếu: {_format_number(item.get('entry_reference_price'), 4, ' USDT')}",
+                f"  Lượng mua ước tính: {_format_number(item.get('estimated_quantity_before_exchange_rounding'), 8, ' ' + asset)}",
+                f"  Cổng: {item.get('risk_gate', 'N/A')}",
+            ])
+            for level in item.get("grid_levels", []):
+                lines.append(
+                    f"  Grid {level['level']}: mua {_format_number(level['buy_price'], 4)}"
+                    f" → mục tiêu {_format_number(level['take_profit_price'], 4)} USDT"
+                    f" | vốn {_format_number(level['allocation_usdt'], 2, ' USDT')}"
+                )
+        else:
+            lines.extend([
+                "  Không cấp vốn mua mới.",
+                f"  Lý do: {item.get('reason', 'Chưa đủ điều kiện.')}",
+            ])
+        dca = item.get("dca")
+        if dca:
+            lines.append(
+                f"  DCA: {dca.get('execution_gate', 'N/A')} | "
+                f"{dca.get('number_of_levels', 0)} tầng | "
+                f"ngân sách {_format_number(dca.get('planned_budget_usdt'), 2, ' USDT')}"
+            )
+            for level in dca.get("levels", []):
+                lines.append(
+                    f"    DCA {level['level']}: {_format_number(level['price'], 4, ' USDT')}"
+                    f" | vốn {_format_number(level['allocation_usdt'], 2, ' USDT')}"
+                )
+        elif item.get("dca_budget_usdt", 0) > 0:
+            lines.append(f"  DCA chưa tạo được: {item.get('dca_error', 'cần kiểm tra dữ liệu nến/vị thế')}")
+        lines.append("")
+    if report.get("market_errors"):
+        lines.append("TÀI SẢN THIẾU DỮ LIỆU:")
+        for error in report["market_errors"]:
+            lines.append(f"  {error['instrument']}: {error['error']}")
+        lines.append("")
+    lines.extend([
+        "Đây là kế hoạch tham khảo theo nến đã đóng, không phải lệnh đã đặt hay lời hứa lợi nhuận.",
+        "Giá/khối lượng chỉ là tham chiếu; kiểm tra phí, spread, slippage, tickSz, lotSz và minSz.",
+        "Dữ liệu số dư là số liệu người dùng nhập/đối soát, không được xác thực trực tiếp bởi OKX.",
+    ])
+    return "\n".join(lines)
 
 def parse_brain_arguments(argument: str) -> tuple[str, float, float | None, float | None, float]:
     """Parse /brain ASSET CASH [AVERAGE_ENTRY CURRENT_QUANTITY DCA_BUDGET]."""
@@ -371,6 +532,7 @@ class TelegramQuantBot:
         candle_limit: int = 300,
         max_news_age_hours: float = 6.0,
         request_timeout: float = 40.0,
+        portfolio_store: PortfolioStore | None = None,
     ) -> None:
         if not token or ":" not in token:
             raise TelegramBotError("TELEGRAM_BOT_TOKEN không hợp lệ hoặc đang trống.")
@@ -382,6 +544,10 @@ class TelegramQuantBot:
         self.token = token
         self.allowed_user_ids = allowed_user_ids
         self.news_store = Path(news_store)
+        self.portfolio_store = portfolio_store or PortfolioStore(
+            os.getenv("PORTFOLIO_STORE_PATH", "data/portfolio_state.json")
+        )
+        self.pending_flows: dict[int, dict[str, Any]] = {}
         self.bar = bar
         self.candle_limit = candle_limit
         self.max_news_age_hours = max_news_age_hours
@@ -428,7 +594,13 @@ class TelegramQuantBot:
             raise TelegramBotError(f"Telegram {method}: {description}")
         return body.get("result")
 
-    def send_text(self, chat_id: int, text: str) -> None:
+    def send_text(
+        self,
+        chat_id: int,
+        text: str,
+        *,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> None:
         chunks = split_telegram_text(text)
         total = len(chunks)
         for index, chunk in enumerate(chunks, start=1):
@@ -439,8 +611,211 @@ class TelegramQuantBot:
                     "chat_id": chat_id,
                     "text": prefix + chunk,
                     "disable_web_page_preview": True,
+                    **({"reply_markup": reply_markup} if reply_markup and index == total else {}),
                 },
             )
+
+
+    @staticmethod
+    def _portfolio_keyboard() -> dict[str, Any]:
+        return {
+            "inline_keyboard": [
+                [{"text": "💸 Đã nạp USDT bằng P2P", "callback_data": "portfolio:p2p"}],
+                [{"text": "✏️ Sửa số dư USDT/BTC/ETH/SOL", "callback_data": "portfolio:edit"}],
+                [{"text": "📊 Xem số dư", "callback_data": "portfolio:balances"}],
+                [{"text": "🧠 Engine đề xuất phân bổ", "callback_data": "portfolio:recommend"}],
+            ]
+        }
+
+    @staticmethod
+    def _confirm_p2p_keyboard() -> dict[str, Any]:
+        return {
+            "inline_keyboard": [[
+                {"text": "✅ Xác nhận đã nhận USDT", "callback_data": "p2p:confirm"},
+                {"text": "Hủy", "callback_data": "p2p:cancel"},
+            ]]
+        }
+
+    def _portfolio_summary(self) -> dict[str, Any]:
+        return self.portfolio_store.summary()
+
+    def _show_portfolio(self, chat_id: int) -> None:
+        self.send_text(
+            chat_id,
+            format_portfolio_summary(self._portfolio_summary()),
+            reply_markup=self._portfolio_keyboard(),
+        )
+
+    def _start_p2p_flow(self, chat_id: int, user_id: int) -> None:
+        self.pending_flows[user_id] = {"type": "p2p", "stage": "vnd"}
+        self.send_text(
+            chat_id,
+            "💸 GHI NHẬN ĐÃ NẠP USDT BẰNG P2P\n\n"
+            "Bước 1/2: Nhập tổng số tiền VND bạn đã chuyển từ ATM/ngân hàng cho giao dịch P2P.\n"
+            "Nhập số thuần, không dùng dấu phân tách hàng nghìn. Ví dụ: 5000000\n\n"
+            "Chỉ tiếp tục khi giao dịch P2P đã hoàn tất và USDT đã vào tài khoản OKX. Gõ /cancel để hủy.",
+        )
+
+    def _start_balance_edit(self, chat_id: int, user_id: int) -> None:
+        summary = self._portfolio_summary()
+        holdings = summary.get("holdings", {})
+        parts = [f"USDT={summary.get('usdt', '0')}"]
+        for asset in PORTFOLIO_ASSETS:
+            item = holdings.get(asset, {})
+            parts.extend([
+                f"{asset}={item.get('quantity', '0')}",
+                f"{asset}_AVG={item.get('average_entry_price_usdt', '0')}",
+            ])
+        example = " ".join(parts)
+        self.pending_flows[user_id] = {"type": "balances", "stage": "all"}
+        self.send_text(
+            chat_id,
+            "✏️ ĐỐI SOÁT / SỬA SỐ DƯ\n\n"
+            "Hãy gửi một tin nhắn theo đúng 7 trường dưới đây. Đây là số dư thực tế bạn nhìn thấy trong OKX sau khi cập nhật.\n\n"
+            + example
+            + "\n\n"
+            "USDT là số dư có thể dùng. BTC/ETH/SOL là số lượng coin đang nắm. "
+            "AVG là giá vốn bình quân của coin bằng USDT. Coin không nắm giữ thì nhập quantity=0 và AVG=0.\n"
+            "Ví dụ giữ nguyên các giá trị ở trên và sửa trường cần thiết. Gõ /cancel để hủy.",
+        )
+
+    def _handle_pending_input(self, chat_id: int, user_id: int, text: str) -> None:
+        flow = self.pending_flows.get(user_id)
+        if not flow:
+            return
+        if text.strip().lower() in {"/cancel", "huy", "hủy"}:
+            self.pending_flows.pop(user_id, None)
+            self.send_text(chat_id, "Đã hủy thao tác. Không thay đổi sổ tài sản.")
+            return
+
+        if flow["type"] == "p2p" and flow["stage"] == "vnd":
+            try:
+                vnd = parse_positive_decimal(text, "Số VND đã chuyển")
+            except ValueError as exc:
+                self.send_text(chat_id, str(exc) + "\nHãy nhập lại số VND.")
+                return
+            flow["vnd_paid"] = format(vnd, "f")
+            flow["stage"] = "rate"
+            self.send_text(
+                chat_id,
+                "Bước 2/2: Nhập tỷ giá mua USDT tại thời điểm giao dịch, theo đơn vị VND cho 1 USDT.\n"
+                "Ví dụ: 26350 (nghĩa là 1 USDT = 26.350 VND).",
+            )
+            return
+
+        if flow["type"] == "p2p" and flow["stage"] == "rate":
+            try:
+                rate = parse_positive_decimal(text, "Tỷ giá VND/USDT")
+                vnd = Decimal(flow["vnd_paid"])
+            except ValueError as exc:
+                self.send_text(chat_id, str(exc) + "\nHãy nhập lại tỷ giá.")
+                return
+            credited = vnd / rate
+            flow["vnd_per_usdt"] = format(rate, "f")
+            flow["usdt_estimate"] = format(credited, "f")
+            flow["stage"] = "confirm"
+            self.send_text(
+                chat_id,
+                "🔎 XÁC NHẬN GIAO DỊCH P2P\n\n"
+                f"VND đã chuyển: {_format_number(vnd, 0, ' VND')}\n"
+                f"Tỷ giá lúc mua: {_format_number(rate, 2, ' VND/USDT')}\n"
+                f"USDT tính được: {_format_number(credited, 6, ' USDT')}\n\n"
+                "Công thức: USDT = VND đã chuyển ÷ tỷ giá VND/USDT.\n"
+                "Khi xác nhận, số USDT tính được sẽ cộng vào sổ tài sản; hãy đối chiếu lại số thực nhận trên OKX.",
+                reply_markup=self._confirm_p2p_keyboard(),
+            )
+            return
+
+        if flow["type"] == "balances" and flow["stage"] == "all":
+            try:
+                update = parse_balance_update(text)
+                state = self.portfolio_store.set_balances(
+                    usdt=update["usdt"],
+                    holdings=update["holdings"],
+                )
+            except (ValueError, PortfolioStoreError) as exc:
+                self.send_text(
+                    chat_id,
+                    "❌ Chưa cập nhật số dư: " + str(exc)
+                    + "\nHãy gửi lại đủ 7 trường hoặc gõ /cancel.",
+                )
+                return
+            self.pending_flows.pop(user_id, None)
+            self.send_text(
+                chat_id,
+                "✅ ĐÃ CẬP NHẬT SỔ SỐ DƯ THEO DỮ LIỆU BẠN ĐỐI SOÁT.\n\n"
+                + format_portfolio_summary(self.portfolio_store.summary()),
+                reply_markup=self._portfolio_keyboard(),
+            )
+            return
+
+    def _handle_callback_query(self, update: dict[str, Any]) -> None:
+        callback = update.get("callback_query")
+        if not isinstance(callback, dict):
+            return
+        sender = callback.get("from", {})
+        user_id = sender.get("id")
+        message = callback.get("message", {})
+        chat = message.get("chat", {})
+        chat_id = chat.get("id")
+        callback_id = callback.get("id")
+        if chat.get("type") != "private" or not isinstance(user_id, int) or not isinstance(chat_id, int):
+            return
+        if user_id not in self.allowed_user_ids:
+            if callback_id:
+                self._call("answerCallbackQuery", {"callback_query_id": callback_id, "text": "Không được cấp quyền."})
+            return
+        if callback_id:
+            self._call("answerCallbackQuery", {"callback_query_id": callback_id})
+        action = str(callback.get("data", ""))
+        if action == "portfolio:p2p":
+            self._start_p2p_flow(chat_id, user_id)
+        elif action == "portfolio:edit":
+            self._start_balance_edit(chat_id, user_id)
+        elif action == "portfolio:balances":
+            self._show_portfolio(chat_id)
+        elif action == "portfolio:recommend":
+            self._run_account_recommendations(chat_id)
+        elif action == "p2p:confirm":
+            flow = self.pending_flows.get(user_id)
+            if not flow or flow.get("type") != "p2p" or flow.get("stage") != "confirm":
+                self.send_text(chat_id, "Phiên nhập P2P đã hết hạn. Mở lại /portfolio để bắt đầu.")
+                return
+            try:
+                deposit = self.portfolio_store.add_p2p_deposit(
+                    flow["vnd_paid"], flow["vnd_per_usdt"]
+                )
+            except (ValueError, PortfolioStoreError) as exc:
+                self.pending_flows.pop(user_id, None)
+                self.send_text(chat_id, "Không ghi được giao dịch P2P: " + str(exc))
+                return
+            self.pending_flows.pop(user_id, None)
+            self.send_text(
+                chat_id,
+                "✅ ĐÃ GHI NHẬN GIAO DỊCH P2P VÀ CỘNG USDT VÀO SỔ\n\n"
+                f"VND: {_format_number(deposit['vnd_paid'], 0, ' VND')}\n"
+                f"Tỷ giá: {_format_number(deposit['vnd_per_usdt'], 2, ' VND/USDT')}\n"
+                f"USDT ước tính cộng: {_format_number(deposit['usdt_credited_estimate'], 6, ' USDT')}\n\n"
+                + format_portfolio_summary(self.portfolio_store.summary()),
+                reply_markup=self._portfolio_keyboard(),
+            )
+        elif action == "p2p:cancel":
+            self.pending_flows.pop(user_id, None)
+            self.send_text(chat_id, "Đã hủy giao dịch P2P. Không thay đổi số dư.")
+        else:
+            self.send_text(chat_id, "Nút không còn hiệu lực. Mở lại /portfolio.")
+
+    def _run_account_recommendations(self, chat_id: int) -> None:
+        try:
+            report = analyze_account_portfolio(self.portfolio_store, bar=self.bar, candle_limit=self.candle_limit)
+        except (ValueError, RuntimeError, PortfolioStoreError) as exc:
+            self.send_text(chat_id, "Không tạo được đề xuất danh mục:\n" + str(exc))
+            return
+        except Exception:
+            LOG.exception("Could not analyze account portfolio")
+            self.send_text(chat_id, "Có lỗi khi phân tích danh mục. Hãy kiểm tra log của bot.")
+            return
+        self.send_text(chat_id, format_account_recommendations(report), reply_markup=self._portfolio_keyboard())
 
     def _send_help(self, chat_id: int) -> None:
         self.send_text(
@@ -449,6 +824,11 @@ class TelegramQuantBot:
             "/report — Phân tích BTC, ETH, SOL bằng dữ liệu OKX và lõi Rust.\n"
             "/dca BTC AVG_ENTRY QTY BUDGET — Tính các tầng mua trung bình giá xuống.\n"
             "/brain BTC CASH [AVG_ENTRY QTY DCA_BUDGET] — Điều phối Grid + Darvas + DCA + Quant trong Rust.\n"
+            "/portfolio — Mở sổ tài sản P2P và số dư USDT/BTC/ETH/SOL.\n"
+            "/p2p — Ghi nhận VND chuyển ATM và tỷ giá mua USDT.\n"
+            "/balances — Xem số dư và nút đối soát/chỉnh sửa.\n"
+            "/recommend — Engine Rust phân bổ vốn cho BTC/ETH/SOL.\n"
+            "/cancel — Hủy quy trình nhập liệu đang thực hiện.\n"
             "/news — Tạo prompt nghiên cứu tin tức để dán vào ChatGPT web.\n"
             "/score — Xem điểm AI đã nhập gần nhất.\n"
             "/status — Kiểm tra cấu hình và trạng thái dữ liệu.\n"
@@ -463,6 +843,27 @@ class TelegramQuantBot:
     def _handle_command(self, chat_id: int, command: str, argument: str) -> None:
         if command in {"start", "help"}:
             self._send_help(chat_id)
+            return
+
+        if command in {"portfolio", "balances"}:
+            self._show_portfolio(chat_id)
+            return
+
+        if command == "p2p":
+            self._start_p2p_flow(chat_id, self._active_user_id)
+            return
+
+        if command == "editbalances":
+            self._start_balance_edit(chat_id, self._active_user_id)
+            return
+
+        if command == "recommend":
+            self._run_account_recommendations(chat_id)
+            return
+
+        if command == "cancel":
+            self.pending_flows.pop(self._active_user_id, None)
+            self.send_text(chat_id, "Đã hủy thao tác đang nhập.")
             return
 
         if command in {"news", "prompt"}:
@@ -603,6 +1004,9 @@ class TelegramQuantBot:
         self.send_text(chat_id, format_quant_report(report))
 
     def handle_update(self, update: dict[str, Any]) -> None:
+        if isinstance(update.get("callback_query"), dict):
+            self._handle_callback_query(update)
+            return
         message = update.get("message")
         if not isinstance(message, dict):
             return
@@ -651,7 +1055,20 @@ class TelegramQuantBot:
             )
             return
 
+        if command == "cancel":
+            self.pending_flows.pop(user_id, None)
+            self.send_text(chat_id, "Đã hủy thao tác đang nhập.")
+            return
+
+        if user_id in self.pending_flows:
+            if command:
+                self.send_text(chat_id, "Bạn đang ở giữa quy trình nhập liệu. Gõ /cancel để hủy trước khi dùng lệnh khác.")
+                return
+            self._handle_pending_input(chat_id, user_id, text)
+            return
+
         if command:
+            self._active_user_id = user_id
             self._handle_command(chat_id, command, argument)
             return
 

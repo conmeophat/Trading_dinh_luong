@@ -115,3 +115,69 @@ def test_non_allowlisted_user_cannot_use_bot_after_setup(monkeypatch, tmp_path):
         bot.close()
 
     assert sent == []
+
+
+
+def test_parse_dca_arguments_accepts_supported_assets_and_values():
+    from quant_okx.telegram_bot import parse_dca_arguments
+
+    assert parse_dca_arguments("/dca BTC 95000 0.002 150") == (
+        "BTC-USDT", 95000.0, 0.002, 150.0
+    )
+    assert parse_dca_arguments("ETH-USDT 3000 0.5 250")[0] == "ETH-USDT"
+    assert parse_dca_arguments("SOL/USDT 180 2 100")[0] == "SOL-USDT"
+
+
+def test_parse_dca_arguments_rejects_invalid_or_unsupported_input():
+    from quant_okx.telegram_bot import parse_dca_arguments
+
+    for raw in ("BTC 95000 0.01", "DOGE 1 2 100", "BTC -1 2 100", "BTC 1 0 100", "BTC nan 1 100"):
+        try:
+            parse_dca_arguments(raw)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"Expected invalid DCA input to be rejected: {raw}")
+
+
+def test_format_dca_plan_message_contains_dynamic_levels_and_manual_warning():
+    from quant_okx.telegram_bot import format_dca_plan_message
+
+    message = format_dca_plan_message({
+        "instrument": "BTC-USDT",
+        "bar": "4H",
+        "current_market_price": 90000,
+        "average_entry_price": 100000,
+        "current_quantity": 0.002,
+        "budget_usdt": 150,
+        "number_of_levels": 2,
+        "dynamic_spacing_pct": 1.2,
+        "max_planned_depth_pct": 8,
+        "atr_pct": 1.4,
+        "rsi14": 42,
+        "trend_state": "mixed_or_sideways",
+        "execution_gate": "MANUAL_REVIEW_ONLY",
+        "execution_gate_reason": "Chờ người dùng kiểm tra.",
+        "levels": [
+            {
+                "level": 1, "price": 88000, "allocation_usdt": 60,
+                "estimated_quantity": 0.00068, "projected_average_price_including_new_fees": 96000,
+                "discount_from_average_entry_pct": 12, "discount_from_current_market_pct": 2.2,
+                "price_source": "ATR_volatility_ladder",
+            },
+            {
+                "level": 2, "price": 86000, "allocation_usdt": 90,
+                "estimated_quantity": 0.00104, "projected_average_price_including_new_fees": 93000,
+                "discount_from_average_entry_pct": 14, "discount_from_current_market_pct": 4.4,
+                "price_source": "recent_swing_low",
+            },
+        ],
+        "planned_budget_usdt": 150,
+        "projected_average_price_after_all_levels": 93000,
+        "warning": "Không phải lệnh OKX.",
+    })
+
+    assert "Số tầng được tính động: 2" in message
+    assert "Tầng 1:" in message and "Tầng 2:" in message
+    assert "Giá vốn bình quân giả định" in message
+    assert "không tự đặt lệnh" in message

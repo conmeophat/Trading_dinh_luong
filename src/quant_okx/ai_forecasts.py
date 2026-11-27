@@ -82,6 +82,8 @@ def parse_ai_forecast(text: str, *, imported_at: datetime | None = None) -> dict
             **({"bar": bar} if bar else {}),
         }
         if item.get("reference_price") is not None:
+            if not bar:
+                raise AIForecastError(f"reference_price của {asset}/{horizon} yêu cầu trường bar.")
             try:
                 reference_price = float(item["reference_price"])
             except (TypeError, ValueError) as exc:
@@ -189,6 +191,11 @@ def ai_forecast_consensus(path: str | Path = DEFAULT_STORE) -> dict[str, Any]:
 
 def _prompt_for(provider: str, role: str, report: dict[str, Any]) -> str:
     compact = json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False)
+    assets = report.get("assets", []) if isinstance(report, dict) else []
+    default_bar = next(
+        (str(item.get("bar")).upper() for item in assets if isinstance(item, dict) and item.get("bar")),
+        "4H",
+    )
     return f"""# FORECAST RED-TEAM — {provider.upper()}
 
 Bạn là một nhà nghiên cứu xác suất độc lập. Vai trò riêng của bạn: {role}
@@ -222,7 +229,7 @@ Trả lời phân tích chi tiết trước. Cuối cùng xuất đúng một JS
   "forecasts": [
     {{
       "asset": "BTC",
-      "bar": "4H",
+      "bar": "{default_bar}",
       "horizon": "1d",
       "reference_price": null,
       "probability_up": 0.53,

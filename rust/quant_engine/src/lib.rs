@@ -864,6 +864,312 @@ fn exit_is_allowed_py(
     Ok((allowed, pnl.to_string(), ret.to_string()))
 }
 
+
+#[derive(Debug, Clone, Deserialize)]
+struct DcaConfig {
+    average_entry_price: String,
+    current_quantity: String,
+    budget_usdt: String,
+    fee_rate: String,
+    min_order_usdt: String,
+    max_levels: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct DcaLevelOutput {
+    level: usize,
+    price: f64,
+    allocation_usdt: f64,
+    estimated_quantity: f64,
+    estimated_buy_fee: f64,
+    cumulative_quantity: f64,
+    projected_average_price_including_new_fees: f64,
+    discount_from_average_entry_pct: f64,
+    discount_from_current_market_pct: f64,
+    price_source: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct DcaPlanOutput {
+    engine: String,
+    engine_version: String,
+    current_market_price: f64,
+    average_entry_price: f64,
+    current_quantity: f64,
+    current_position_cost_estimate: f64,
+    budget_usdt: f64,
+    planned_budget_usdt: f64,
+    remaining_budget_usdt: f64,
+    atr14: f64,
+    atr_pct: f64,
+    ema20: Option<f64>,
+    ema50: Option<f64>,
+    rsi14: Option<f64>,
+    trend_state: String,
+    execution_gate: String,
+    execution_gate_reason: String,
+    dynamic_spacing_pct: f64,
+    max_planned_depth_pct: f64,
+    number_of_levels: usize,
+    levels: Vec<DcaLevelOutput>,
+    projected_average_price_after_all_levels: f64,
+    warning: String,
+}
+
+fn plan_dca(candles: Vec<Candle>, config: DcaConfig) -> Result<DcaPlanOutput, String> {
+    if candles.len() < 60 {
+        return Err("DCA cần tối thiểu 60 nến đã đóng để đánh giá EMA50, ATR14 và xu hướng.".to_string());
+    }
+
+    let average_entry = dec(&config.average_entry_price, "average_entry_price")?;
+    let current_quantity = dec(&config.current_quantity, "current_quantity")?;
+    let budget = dec(&config.budget_usdt, "budget_usdt")?;
+    let fee = dec(&config.fee_rate, "fee_rate")?;
+    let min_order = dec(&config.min_order_usdt, "min_order_usdt")?;
+
+    if average_entry <= ZERO || current_quantity <= ZERO || budget <= ZERO || min_order <= ZERO {
+        return Err("Giá vốn, số lượng nắm giữ, ngân sách và lệnh tối thiểu phải lớn hơn 0.".to_string());
+    }
+    if fee < ZERO || fee >= dec("0.1", "fee ceiling")? {
+        return Err("fee_rate phải nằm trong [0, 0.1).".to_string());
+    }
+    if config.max_levels == 0 || config.max_levels > 20 {
+        return Err("max_levels phải nằm trong khoảng 1 đến 20.".to_string());
+    }
+    if budget < min_order {
+        return Err(format!("Ngân sách DCA phải ít nhất bằng lệnh tối thiểu {min_order} USDT."));
+    }
+
+    let (opens, highs, lows, closes) = parse_candles(&candles)?;
+    let indicators = calculate_indicators(&highs, &lows, &closes);
+    let last_index = closes.len() - 1;
+    let current = dec_from_f64(closes[last_index], "current_close")?;
+    let atr_f64 = indicators.atr[last_index]
+        .ok_or_else(|| "Không đủ dữ liệu để tính ATR14.".to_string())?;
+    let atr = dec_from_f64(atr_f64, "atr14")?;
+    let ema20 = indicators.ema_fast[last_index];
+    let ema50 = indicators.ema_slow[last_index];
+    let rsi = indicators.rsi[last_index];
+
+    if current <= ZERO || atr <= ZERO {
+        return Err("Giá hiện tại hoặc ATR14 không hợp lệ.".to_string());
+    }
+
+    let hundred = dec("100", "hundred")?;
+    let atr_pct = atr / current;
+    let min_spacing = dec("0.0075", "minimum DCA spacing")?;
+    let max_spacing = dec("0.04", "maximum DCA spacing")?;
+    let mut spacing_pct = atr_pct * dec("0.85", "ATR spacing multiple")?;
+    if spacing_pct < min_spacing { spacing_pct = min_spacing; }
+    if spacing_pct > max_spacing { spacing_pct = max_spacing; }
+
+    let min_depth = dec("0.04", "minimum DCA depth")?;
+    let max_depth_cap = dec("0.18", "maximum DCA depth")?;
+    let mut max_depth = atr_pct * dec("6", "ATR depth multiple")?;
+    if max_depth < min_depth { max_depth = min_depth; }
+    if max_depth > max_depth_cap { max_depth = max_depth_cap; }
+
+    let ratio = (max_depth / spacing_pct).ceil();
+    let mut desired_levels: usize = ratio.to_string().parse().unwrap_or(1);
+    desired_levels = desired_levels.max(1).min(config.max_levels).min(20);
+    while desired_levels > 1 && min_order * Decimal::from(desired_levels as u64) > budget {
+        desired_levels -= 1;
+    }
+    if min_order * Decimal::from(desired_levels as u64) > budget {
+        return Err("Ngân sách không đủ tạo một tầng mua tối thiểu.".to_string());
+    }
+
+    // Every planned level must be below both the live reference price and
+    // the user's current average entry. The 0.5% entry discount is a floor,
+    // not a prediction that price will reach the level.
+    let entry_ceiling = average_entry * (ONE - dec("0.005", "entry discount")?);
+    let anchor = current.min(entry_ceiling);
+    let floor_price = anchor * (ONE - max_depth);
+    let minimum_gap = anchor * spacing_pct * dec("0.55", "minimum level gap")?;
+    let mut support_candidates: Vec<Decimal> = Vec::new();
+
+    // Recent local swing lows provide candidate demand zones. A small ATR
+    // offset places a limit zone slightly above the low rather than assuming
+    // the exact wick low will necessarily trade.
+    for i in 2..(lows.len().saturating_sub(2)) {
+        let low_i = dec_from_f64(lows[i], "swing_low")?;
+        if lows[i] <= lows[i - 1]
+            && lows[i] <= lows[i - 2]
+            && lows[i] <= lows[i + 1]
+            && lows[i] <= lows[i + 2]
+            && low_i < anchor
+        {
+            let candidate = low_i + atr * dec("0.10", "support buffer")?;
+            if candidate < anchor && candidate >= floor_price {
+                support_candidates.push(candidate);
+            }
+        }
+    }
+    support_candidates.sort_by(|a, b| b.cmp(a));
+    support_candidates.dedup_by(|a, b| (*a - *b).abs() < minimum_gap);
+
+    let mut raw_levels: Vec<(Decimal, String)> = Vec::new();
+    let mut previous_price = anchor;
+    let minimum_distance = (anchor * spacing_pct).max(minimum_gap);
+
+    for step in 1..=desired_levels {
+        let step_decimal = Decimal::from(step as u64);
+        let fallback = anchor * (ONE - spacing_pct * step_decimal);
+        if fallback < floor_price { break; }
+
+        let support = support_candidates.iter().find(|candidate| {
+            let distance = (**candidate - fallback).abs();
+            **candidate < previous_price - minimum_gap
+                && distance <= atr * dec("0.70", "support matching tolerance").unwrap()
+                && !raw_levels.iter().any(|(used, _)| (*used - **candidate).abs() < minimum_gap)
+        });
+
+        let (candidate, source) = if let Some(level) = support {
+            (*level, "recent_swing_low".to_string())
+        } else {
+            (fallback, "ATR_volatility_ladder".to_string())
+        };
+
+        let mut price = candidate;
+        if price >= previous_price - minimum_gap {
+            price = previous_price - minimum_distance;
+        }
+        if price <= floor_price || price <= ZERO {
+            break;
+        }
+        raw_levels.push((price, source));
+        previous_price = price;
+    }
+
+    if raw_levels.is_empty() {
+        return Err("Không tạo được vùng mua thấp hơn giá vốn trong độ sâu rủi ro cho phép.".to_string());
+    }
+
+    // Ensure available cash funds every planned order at or above the
+    // configured minimum; allocate the remaining budget progressively more
+    // heavily to deeper levels without exponential martingale sizing.
+    let actual_levels = raw_levels.len();
+    let base_total = min_order * Decimal::from(actual_levels as u64);
+    let remainder = budget - base_total;
+    let weight_sum = Decimal::from((actual_levels * (actual_levels + 1) / 2) as u64);
+    let mut allocated_total = ZERO;
+    let mut added_quantity = ZERO;
+    let mut added_cost = ZERO;
+    let mut levels: Vec<DcaLevelOutput> = Vec::with_capacity(actual_levels);
+
+    for (index, (price, source)) in raw_levels.iter().enumerate() {
+        let weight = Decimal::from((index + 1) as u64);
+        let allocation = if index + 1 == actual_levels {
+            budget - allocated_total
+        } else {
+            min_order + remainder * weight / weight_sum
+        };
+        let quantity = allocation / (*price * (ONE + fee));
+        let notional = quantity * *price;
+        let buy_fee = notional * fee;
+        let actual_cost = notional + buy_fee;
+        allocated_total += actual_cost;
+        added_quantity += quantity;
+        added_cost += actual_cost;
+
+        let cumulative_quantity = current_quantity + added_quantity;
+        let projected_average = (average_entry * current_quantity + added_cost) / cumulative_quantity;
+        levels.push(DcaLevelOutput {
+            level: index + 1,
+            price: f64_from_dec(*price),
+            allocation_usdt: f64_from_dec(actual_cost),
+            estimated_quantity: f64_from_dec(quantity),
+            estimated_buy_fee: f64_from_dec(buy_fee),
+            cumulative_quantity: f64_from_dec(cumulative_quantity),
+            projected_average_price_including_new_fees: f64_from_dec(projected_average),
+            discount_from_average_entry_pct: f64_from_dec((ONE - *price / average_entry) * hundred),
+            discount_from_current_market_pct: f64_from_dec((ONE - *price / current) * hundred),
+            price_source: source.clone(),
+        });
+    }
+
+    let planned_budget = allocated_total;
+    let projected_average = (average_entry * current_quantity + added_cost) / (current_quantity + added_quantity);
+    let current_cost = average_entry * current_quantity;
+    let atr_pct_float = f64_from_dec(atr_pct * hundred);
+    let current_price_float = f64_from_dec(current);
+    let ema20_value = ema20;
+    let ema50_value = ema50;
+    let rsi_value = rsi;
+
+    let strong_downtrend = match (ema20_value, ema50_value) {
+        (Some(fast), Some(slow)) => current_price_float < slow && fast < slow,
+        _ => false,
+    };
+    let extreme_volatility = atr_pct_float >= 6.0;
+    let deeply_oversold = rsi_value.map(|value| value <= 25.0).unwrap_or(false);
+    let trend_state = if strong_downtrend {
+        "strong_downtrend"
+    } else if ema20_value.zip(ema50_value).map(|(fast, slow)| fast > slow).unwrap_or(false) {
+        "uptrend_or_recovery"
+    } else {
+        "mixed_or_sideways"
+    };
+    let (execution_gate, gate_reason) = if strong_downtrend {
+        (
+            "WAIT_FOR_TREND_STABILIZATION",
+            "Giá dưới EMA50 và EMA20 dưới EMA50; chỉ xem các mức là vùng quan sát, chờ xu hướng ổn định."
+        )
+    } else if extreme_volatility {
+        (
+            "WAIT_FOR_VOLATILITY_COOLDOWN",
+            "ATR14 đang vượt 6% giá; biến động quá lớn, cần chờ biên độ dịu lại."
+        )
+    } else if deeply_oversold {
+        (
+            "WAIT_FOR_RSI_RECOVERY",
+            "RSI14 không quá 25; chờ dấu hiệu ổn định thay vì tự động mua khi thị trường rơi mạnh."
+        )
+    } else {
+        (
+            "MANUAL_REVIEW_ONLY",
+            "Các tầng mua chỉ là kế hoạch có điều kiện; kiểm tra thanh khoản, sự kiện và ngân sách trước khi tự đặt lệnh."
+        )
+    };
+
+    Ok(DcaPlanOutput {
+        engine: "rust".to_string(),
+        engine_version: env!("CARGO_PKG_VERSION").to_string(),
+        current_market_price: current_price_float,
+        average_entry_price: f64_from_dec(average_entry),
+        current_quantity: f64_from_dec(current_quantity),
+        current_position_cost_estimate: f64_from_dec(current_cost),
+        budget_usdt: f64_from_dec(budget),
+        planned_budget_usdt: f64_from_dec(planned_budget),
+        remaining_budget_usdt: f64_from_dec(budget - planned_budget),
+        atr14: f64_from_dec(atr),
+        atr_pct: atr_pct_float,
+        ema20: ema20_value,
+        ema50: ema50_value,
+        rsi14: rsi_value,
+        trend_state: trend_state.to_string(),
+        execution_gate: execution_gate.to_string(),
+        execution_gate_reason: gate_reason.to_string(),
+        dynamic_spacing_pct: f64_from_dec(spacing_pct * hundred),
+        max_planned_depth_pct: f64_from_dec(max_depth * hundred),
+        number_of_levels: levels.len(),
+        levels,
+        projected_average_price_after_all_levels: f64_from_dec(projected_average),
+        warning: "Đây là kế hoạch tham khảo, không phải lệnh OKX. Chưa làm tròn theo tickSz/lotSz/minSz của từng công cụ; không được sao chép thành lệnh thật khi chưa kiểm tra metadata, phí thực tế và thanh khoản. DCA không bảo đảm có lãi và có thể làm tăng khoản lỗ.".to_string(),
+    })
+}
+
+#[pyfunction]
+fn plan_dca_json(candles_json: &str, config_json: &str) -> PyResult<String> {
+    let candles: Vec<Candle> = serde_json::from_str(candles_json)
+        .map_err(|err| PyValueError::new_err(format!("Invalid DCA candles JSON: {err}")))?;
+    let config: DcaConfig = serde_json::from_str(config_json)
+        .map_err(|err| PyValueError::new_err(format!("Invalid DCA config JSON: {err}")))?;
+    let result = plan_dca(candles, config).map_err(PyValueError::new_err)?;
+    serde_json::to_string(&result)
+        .map_err(|err| PyValueError::new_err(format!("Cannot serialize DCA plan: {err}")))
+}
+
 #[pyfunction]
 fn engine_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
@@ -877,6 +1183,7 @@ fn _rust_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(exit_metrics, m)?)?;
     m.add_function(wrap_pyfunction!(minimum_exit_price_py, m)?)?;
     m.add_function(wrap_pyfunction!(exit_is_allowed_py, m)?)?;
+    m.add_function(wrap_pyfunction!(plan_dca_json, m)?)?;
     m.add_function(wrap_pyfunction!(engine_version, m)?)?;
     Ok(())
 }

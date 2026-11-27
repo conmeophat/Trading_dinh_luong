@@ -1,0 +1,894 @@
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::str::FromStr;
+
+const ZERO: Decimal = Decimal::ZERO;
+const ONE: Decimal = Decimal::ONE;
+const HUNDRED: Decimal = Decimal::from_parts(100, 0, 0, false, 0);
+const ROUNDING_BUFFER_PCT: &str = "0.00000001";
+
+#[derive(Debug, Clone, Deserialize)]
+struct Candle {
+    timestamp: String,
+    open: String,
+    high: String,
+    low: String,
+    close: String,
+    #[serde(default)]
+    volume: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+struct EngineConfig {
+    initial_cash: String,
+    fee_rate: String,
+    risk_per_trade: String,
+    max_allocation: String,
+    atr_sizing_multiple: String,
+    min_net_profit_pct: String,
+    daily_return_target_pct: String,
+}
+
+impl Default for EngineConfig {
+    fn default() -> Self {
+        Self {
+            initial_cash: "1000".to_string(),
+            fee_rate: "0.001".to_string(),
+            risk_per_trade: "0.005".to_string(),
+            max_allocation: "0.25".to_string(),
+            atr_sizing_multiple: "2.0".to_string(),
+            min_net_profit_pct: "1.5".to_string(),
+            daily_return_target_pct: "1.5".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct SignalOutput {
+    action: String,
+    reason: String,
+    close: f64,
+    rsi: Option<f64>,
+    atr: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct TradeOutput {
+    entry_price: f64,
+    exit_price: f64,
+    quantity: f64,
+    entry_fee: f64,
+    exit_fee: f64,
+    pnl_after_fees: f64,
+    net_return_pct: f64,
+    exit_reason: String,
+    entry_time: String,
+    exit_time: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct OpenPositionOutput {
+    status: String,
+    entry_price: f64,
+    last_close: f64,
+    quantity: f64,
+    entry_cost_including_fee: f64,
+    unrealized_pnl_after_estimated_exit_fee: f64,
+    unrealized_net_return_pct: f64,
+    minimum_net_profit_to_sell_pct: f64,
+    minimum_exit_price_after_fees: f64,
+    held_days: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct BacktestOutput {
+    initial_cash: f64,
+    final_equity: f64,
+    return_pct: f64,
+    closed_trades: usize,
+    win_rate_pct: f64,
+    total_fees: f64,
+    trades: Vec<TradeOutput>,
+    open_position: Option<OpenPositionOutput>,
+    unrealized_pnl: f64,
+    blocked_loss_sell_count: usize,
+    blocked_below_target_sell_count: usize,
+    min_net_profit_pct: f64,
+    daily_return_target_pct: f64,
+    daily_observation_days: usize,
+    daily_target_days_met: usize,
+    daily_target_hit_rate_pct: f64,
+    mean_daily_return_pct: Option<f64>,
+    best_daily_return_pct: Option<f64>,
+    worst_daily_return_pct: Option<f64>,
+    max_drawdown_pct: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct EngineOutput {
+    engine: String,
+    engine_version: String,
+    signal: SignalOutput,
+    backtest: BacktestOutput,
+}
+
+#[derive(Debug, Clone)]
+struct Position {
+    quantity: Decimal,
+    entry_price: Decimal,
+    entry_fee: Decimal,
+    entry_cost: Decimal,
+    entry_timestamp: String,
+}
+
+#[derive(Debug, Clone)]
+struct Indicators {
+    ema_fast: Vec<Option<f64>>,
+    ema_slow: Vec<Option<f64>>,
+    rsi: Vec<Option<f64>>,
+    atr: Vec<Option<f64>>,
+}
+
+fn dec(value: &str, field: &str) -> Result<Decimal, String> {
+    Decimal::from_str(value.trim())
+        .map_err(|_| format!("Invalid decimal in {field}: {value}"))
+}
+
+fn dec_from_f64(value: f64, field: &str) -> Result<Decimal, String> {
+    if !value.is_finite() {
+        return Err(format!("Non-finite number in {field}"));
+    }
+    dec(&value.to_string(), field)
+}
+
+fn f64_from_dec(value: Decimal) -> f64 {
+    value.to_string().parse::<f64>().unwrap_or(0.0)
+}
+
+fn validate_config(config: &EngineConfig) -> Result<(), String> {
+    let initial_cash = dec(&config.initial_cash, "initial_cash")?;
+    let fee_rate = dec(&config.fee_rate, "fee_rate")?;
+    let risk = dec(&config.risk_per_trade, "risk_per_trade")?;
+    let allocation = dec(&config.max_allocation, "max_allocation")?;
+    let atr_mult = dec(&config.atr_sizing_multiple, "atr_sizing_multiple")?;
+    let profit = dec(&config.min_net_profit_pct, "min_net_profit_pct")?;
+    let daily = dec(&config.daily_return_target_pct, "daily_return_target_pct")?;
+
+    if initial_cash <= ZERO {
+        return Err("initial_cash must be positive".to_string());
+    }
+    if fee_rate < ZERO || fee_rate >= ONE {
+        return Err("fee_rate must be in [0, 1)".to_string());
+    }
+    if risk <= ZERO || risk > dec("0.02", "risk ceiling")? {
+        return Err("risk_per_trade must be in (0, 0.02]".to_string());
+    }
+    if allocation <= ZERO || allocation > ONE {
+        return Err("max_allocation must be in (0, 1]".to_string());
+    }
+    if atr_mult <= ZERO {
+        return Err("atr_sizing_multiple must be positive".to_string());
+    }
+    if profit < dec("1.5", "minimum profit")? {
+        return Err("min_net_profit_pct cannot be below 1.5".to_string());
+    }
+    if daily < dec("1.5", "daily target")? {
+        return Err("daily_return_target_pct cannot be below 1.5".to_string());
+    }
+    Ok(())
+}
+
+fn parse_candles(candles: &[Candle]) -> Result<(Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>), String> {
+    if candles.is_empty() {
+        return Err("No candles supplied".to_string());
+    }
+    let mut opens = Vec::with_capacity(candles.len());
+    let mut highs = Vec::with_capacity(candles.len());
+    let mut lows = Vec::with_capacity(candles.len());
+    let mut closes = Vec::with_capacity(candles.len());
+
+    for (i, candle) in candles.iter().enumerate() {
+        let open = dec(&candle.open, "open")?;
+        let high = dec(&candle.high, "high")?;
+        let low = dec(&candle.low, "low")?;
+        let close = dec(&candle.close, "close")?;
+        if open <= ZERO || close <= ZERO || high < low || high < open || high < close || low > open || low > close {
+            return Err(format!("Invalid OHLC candle at index {i}"));
+        }
+        opens.push(f64_from_dec(open));
+        highs.push(f64_from_dec(high));
+        lows.push(f64_from_dec(low));
+        closes.push(f64_from_dec(close));
+        if let Some(volume) = &candle.volume {
+            if !volume.is_empty() {
+                let parsed = dec(volume, "volume")?;
+                if parsed < ZERO {
+                    return Err(format!("Negative volume at index {i}"));
+                }
+            }
+        }
+    }
+    Ok((opens, highs, lows, closes))
+}
+
+fn ema(values: &[f64], period: usize) -> Vec<Option<f64>> {
+    let alpha = 2.0 / (period as f64 + 1.0);
+    let mut output = vec![None; values.len()];
+    let mut previous: Option<f64> = None;
+    let mut valid_count = 0usize;
+
+    for (index, value) in values.iter().enumerate() {
+        if !value.is_finite() {
+            continue;
+        }
+        valid_count += 1;
+        let current = match previous {
+            Some(prev) => alpha * *value + (1.0 - alpha) * prev,
+            None => *value,
+        };
+        previous = Some(current);
+        if valid_count >= period {
+            output[index] = Some(current);
+        }
+    }
+    output
+}
+
+fn wilder_ewm(values: &[Option<f64>], period: usize) -> Vec<Option<f64>> {
+    let alpha = 1.0 / period as f64;
+    let mut output = vec![None; values.len()];
+    let mut previous: Option<f64> = None;
+    let mut valid_count = 0usize;
+
+    for (index, value) in values.iter().enumerate() {
+        let Some(value) = value else { continue };
+        if !value.is_finite() {
+            continue;
+        }
+        valid_count += 1;
+        let current = match previous {
+            Some(prev) => alpha * *value + (1.0 - alpha) * prev,
+            None => *value,
+        };
+        previous = Some(current);
+        if valid_count >= period {
+            output[index] = Some(current);
+        }
+    }
+    output
+}
+
+fn calculate_indicators(highs: &[f64], lows: &[f64], closes: &[f64]) -> Indicators {
+    let ema_fast = ema(closes, 20);
+    let ema_slow = ema(closes, 50);
+
+    let mut gains = vec![None; closes.len()];
+    let mut losses = vec![None; closes.len()];
+    for i in 1..closes.len() {
+        let delta = closes[i] - closes[i - 1];
+        gains[i] = Some(delta.max(0.0));
+        losses[i] = Some((-delta).max(0.0));
+    }
+    let avg_gain = wilder_ewm(&gains, 14);
+    let avg_loss = wilder_ewm(&losses, 14);
+    let mut rsi = vec![None; closes.len()];
+    for i in 0..closes.len() {
+        if let (Some(gain), Some(loss)) = (avg_gain[i], avg_loss[i]) {
+            let value = if loss == 0.0 && gain > 0.0 {
+                100.0
+            } else if gain == 0.0 && loss > 0.0 {
+                0.0
+            } else if loss == 0.0 && gain == 0.0 {
+                50.0
+            } else {
+                let rs = gain / loss;
+                100.0 - 100.0 / (1.0 + rs)
+            };
+            rsi[i] = Some(value);
+        }
+    }
+
+    let mut true_ranges = Vec::with_capacity(closes.len());
+    for i in 0..closes.len() {
+        let range = if i == 0 {
+            highs[i] - lows[i]
+        } else {
+            (highs[i] - lows[i])
+                .max((highs[i] - closes[i - 1]).abs())
+                .max((lows[i] - closes[i - 1]).abs())
+        };
+        true_ranges.push(Some(range));
+    }
+    let atr = wilder_ewm(&true_ranges, 14);
+
+    Indicators { ema_fast, ema_slow, rsi, atr }
+}
+
+fn signal_at(index: usize, closes: &[f64], indicators: &Indicators, in_position: bool) -> SignalOutput {
+    let close = closes[index];
+    let fast = indicators.ema_fast[index];
+    let slow = indicators.ema_slow[index];
+    let rsi = indicators.rsi[index];
+    let atr = indicators.atr[index];
+
+    let (Some(fast), Some(slow), Some(rsi), Some(atr)) = (fast, slow, rsi, atr) else {
+        return SignalOutput {
+            action: "HOLD".to_string(),
+            reason: "Chưa đủ dữ liệu để tính chỉ báo.".to_string(),
+            close,
+            rsi,
+            atr,
+        };
+    };
+
+    if in_position {
+        if close < fast {
+            return SignalOutput {
+                action: "SELL".to_string(),
+                reason: "Giá đóng cửa xuống dưới EMA nhanh.".to_string(),
+                close,
+                rsi: Some(rsi),
+                atr: Some(atr),
+            };
+        }
+        if fast < slow {
+            return SignalOutput {
+                action: "SELL".to_string(),
+                reason: "Xu hướng ngắn hạn suy yếu dưới EMA chậm.".to_string(),
+                close,
+                rsi: Some(rsi),
+                atr: Some(atr),
+            };
+        }
+        if rsi >= 75.0 {
+            return SignalOutput {
+                action: "SELL".to_string(),
+                reason: "RSI đạt vùng quá mua theo quy tắc mô hình.".to_string(),
+                close,
+                rsi: Some(rsi),
+                atr: Some(atr),
+            };
+        }
+        return SignalOutput {
+            action: "HOLD".to_string(),
+            reason: "Tiếp tục giữ vị thế theo bộ quy tắc.".to_string(),
+            close,
+            rsi: Some(rsi),
+            atr: Some(atr),
+        };
+    }
+
+    if index == 0 {
+        return SignalOutput {
+            action: "HOLD".to_string(),
+            reason: "Chưa có nến trước để xác nhận tín hiệu.".to_string(),
+            close,
+            rsi: Some(rsi),
+            atr: Some(atr),
+        };
+    }
+    let previous_close = closes[index - 1];
+    let previous_fast = indicators.ema_fast[index - 1];
+    let crossed_up = previous_fast
+        .map(|prior_fast| previous_close <= prior_fast && close > fast)
+        .unwrap_or(false);
+    let trend_ok = fast > slow;
+    let momentum_ok = (50.0..=68.0).contains(&rsi);
+
+    if crossed_up && trend_ok && momentum_ok {
+        SignalOutput {
+            action: "BUY".to_string(),
+            reason: "Pullback vượt lại EMA nhanh trong xu hướng tăng.".to_string(),
+            close,
+            rsi: Some(rsi),
+            atr: Some(atr),
+        }
+    } else {
+        SignalOutput {
+            action: "HOLD".to_string(),
+            reason: "Chưa đồng thời thỏa điều kiện vào lệnh.".to_string(),
+            close,
+            rsi: Some(rsi),
+            atr: Some(atr),
+        }
+    }
+}
+
+fn calculate_net_exit_metrics(
+    quantity: Decimal,
+    entry_price: Decimal,
+    entry_fee: Decimal,
+    exit_price: Decimal,
+    fee_rate: Decimal,
+) -> Result<(Decimal, Decimal), String> {
+    if quantity <= ZERO || entry_price <= ZERO || exit_price <= ZERO || entry_fee < ZERO {
+        return Err("Quantity and prices must be positive; entry fee cannot be negative".to_string());
+    }
+    if fee_rate < ZERO || fee_rate >= ONE {
+        return Err("fee_rate must be in [0, 1)".to_string());
+    }
+    let entry_cost = quantity * entry_price + entry_fee;
+    let net_proceeds = quantity * exit_price * (ONE - fee_rate);
+    let net_pnl = net_proceeds - entry_cost;
+    let net_return_pct = net_pnl / entry_cost * HUNDRED;
+    Ok((net_pnl, net_return_pct))
+}
+
+fn minimum_exit_price(
+    quantity: Decimal,
+    entry_price: Decimal,
+    entry_fee: Decimal,
+    fee_rate: Decimal,
+    min_profit_pct: Decimal,
+) -> Result<Decimal, String> {
+    if quantity <= ZERO || entry_price <= ZERO || entry_fee < ZERO {
+        return Err("Invalid quantity, price, or entry fee".to_string());
+    }
+    if fee_rate < ZERO || fee_rate >= ONE || min_profit_pct < dec("1.5", "profit floor")? {
+        return Err("Invalid fee or profit floor below 1.5%".to_string());
+    }
+    let entry_cost = quantity * entry_price + entry_fee;
+    let buffer = dec(ROUNDING_BUFFER_PCT, "rounding buffer")?;
+    let required_net_proceeds = entry_cost * (ONE + (min_profit_pct + buffer) / HUNDRED);
+    Ok(required_net_proceeds / (quantity * (ONE - fee_rate)))
+}
+
+fn exit_is_allowed(
+    quantity: Decimal,
+    entry_price: Decimal,
+    entry_fee: Decimal,
+    exit_price: Decimal,
+    fee_rate: Decimal,
+    min_profit_pct: Decimal,
+) -> Result<(bool, Decimal, Decimal), String> {
+    let (net_pnl, net_return_pct) =
+        calculate_net_exit_metrics(quantity, entry_price, entry_fee, exit_price, fee_rate)?;
+    let allowed = net_pnl > ZERO && net_return_pct >= min_profit_pct;
+    Ok((allowed, net_pnl, net_return_pct))
+}
+
+fn mark_equity(cash: Decimal, position: Option<&Position>, price: Decimal, fee: Decimal) -> Decimal {
+    match position {
+        Some(pos) => cash + pos.quantity * price * (ONE - fee),
+        None => cash,
+    }
+}
+
+fn close_position(
+    position: &mut Option<Position>,
+    cash: &mut Decimal,
+    total_fees: &mut Decimal,
+    trades: &mut Vec<TradeOutput>,
+    exit_price: Decimal,
+    timestamp: &str,
+    reason: &str,
+    fee: Decimal,
+    min_profit: Decimal,
+) -> Result<(), String> {
+    let Some(pos) = position.clone() else { return Ok(()) };
+    let exit_fee = pos.quantity * exit_price * fee;
+    let net_proceeds = pos.quantity * exit_price - exit_fee;
+    let net_pnl = net_proceeds - pos.entry_cost;
+    let net_return = net_pnl / pos.entry_cost * HUNDRED;
+
+    // Last-resort invariant: Rust refuses every losing/sub-threshold sale.
+    if net_pnl <= ZERO || net_return < min_profit {
+        return Err("Profit guard invariant violated: refusing to close position".to_string());
+    }
+
+    *cash += net_proceeds;
+    *total_fees += exit_fee;
+    trades.push(TradeOutput {
+        entry_price: f64_from_dec(pos.entry_price),
+        exit_price: f64_from_dec(exit_price),
+        quantity: f64_from_dec(pos.quantity),
+        entry_fee: f64_from_dec(pos.entry_fee),
+        exit_fee: f64_from_dec(exit_fee),
+        pnl_after_fees: f64_from_dec(net_pnl),
+        net_return_pct: f64_from_dec(net_return),
+        exit_reason: reason.to_string(),
+        entry_time: pos.entry_timestamp,
+        exit_time: timestamp.to_string(),
+    });
+    *position = None;
+    Ok(())
+}
+
+fn date_days_between(start: &str, end: &str) -> Option<f64> {
+    let start_date = start.get(0..10)?;
+    let end_date = end.get(0..10)?;
+    let start_days = date_to_ordinal(start_date)?;
+    let end_days = date_to_ordinal(end_date)?;
+    Some((end_days - start_days).max(0) as f64)
+}
+
+fn date_to_ordinal(value: &str) -> Option<i64> {
+    let mut parts = value.split('-');
+    let year: i64 = parts.next()?.parse().ok()?;
+    let month: i64 = parts.next()?.parse().ok()?;
+    let day: i64 = parts.next()?.parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = month + if month > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146097 + doe)
+}
+
+fn backtest(
+    candles: &[Candle],
+    opens: &[f64],
+    highs: &[f64],
+    _lows: &[f64],
+    closes: &[f64],
+    indicators: &Indicators,
+    config: &EngineConfig,
+) -> Result<BacktestOutput, String> {
+    let initial_cash = dec(&config.initial_cash, "initial_cash")?;
+    let fee = dec(&config.fee_rate, "fee_rate")?;
+    let risk = dec(&config.risk_per_trade, "risk_per_trade")?;
+    let allocation = dec(&config.max_allocation, "max_allocation")?;
+    let atr_multiple = dec(&config.atr_sizing_multiple, "atr_sizing_multiple")?;
+    let min_profit = dec(&config.min_net_profit_pct, "min_net_profit_pct")?;
+    let daily_target = dec(&config.daily_return_target_pct, "daily_return_target_pct")?;
+
+    if candles.len() < 60 {
+        return Ok(BacktestOutput {
+            initial_cash: f64_from_dec(initial_cash),
+            final_equity: f64_from_dec(initial_cash),
+            return_pct: 0.0,
+            closed_trades: 0,
+            win_rate_pct: 0.0,
+            total_fees: 0.0,
+            trades: vec![],
+            open_position: None,
+            unrealized_pnl: 0.0,
+            blocked_loss_sell_count: 0,
+            blocked_below_target_sell_count: 0,
+            min_net_profit_pct: f64_from_dec(min_profit),
+            daily_return_target_pct: f64_from_dec(daily_target),
+            daily_observation_days: 0,
+            daily_target_days_met: 0,
+            daily_target_hit_rate_pct: 0.0,
+            mean_daily_return_pct: None,
+            best_daily_return_pct: None,
+            worst_daily_return_pct: None,
+            max_drawdown_pct: 0.0,
+        });
+    }
+
+    let mut cash = initial_cash;
+    let mut position: Option<Position> = None;
+    let mut total_fees = ZERO;
+    let mut trades: Vec<TradeOutput> = Vec::new();
+    let mut blocked_loss_sells = 0usize;
+    let mut blocked_below_target_sells = 0usize;
+    let mut daily_equity: BTreeMap<String, Decimal> = BTreeMap::new();
+    let mut equity_marks: Vec<Decimal> = Vec::new();
+
+    for index in 50..candles.len() {
+        let current_open = dec_from_f64(opens[index], "open")?;
+        let current_high = dec_from_f64(highs[index], "high")?;
+        let current_close = dec_from_f64(closes[index], "close")?;
+        let timestamp = candles[index].timestamp.clone();
+
+        // A resting take-profit is checked before evaluating new strategy actions.
+        if let Some(pos) = position.clone() {
+            let target_price = minimum_exit_price(
+                pos.quantity, pos.entry_price, pos.entry_fee, fee, min_profit
+            )?;
+            if current_high >= target_price {
+                let fill_price = if current_open > target_price { current_open } else { target_price };
+                close_position(
+                    &mut position, &mut cash, &mut total_fees, &mut trades,
+                    fill_price, &timestamp, "Net profit target reached", fee, min_profit,
+                )?;
+            }
+        }
+
+        let marked_equity = mark_equity(cash, position.as_ref(), current_close, fee);
+        equity_marks.push(marked_equity);
+
+        let day = timestamp.get(0..10).unwrap_or("unknown").to_string();
+        if day != "unknown" {
+            daily_equity.insert(day, marked_equity);
+        }
+
+        if index >= candles.len() - 1 {
+            continue;
+        }
+        let next_open = dec_from_f64(opens[index + 1], "next_open")?;
+        let signal = signal_at(index, closes, indicators, position.is_some());
+
+        if signal.action == "BUY" && position.is_none() {
+            let Some(atr) = indicators.atr[index] else { continue };
+            if !atr.is_finite() || atr <= 0.0 {
+                continue;
+            }
+            let sizing_distance = dec_from_f64(atr, "atr")? * atr_multiple;
+            if sizing_distance <= ZERO {
+                continue;
+            }
+            let risk_budget = cash * risk;
+            let quantity_by_risk = risk_budget / sizing_distance;
+            let quantity_by_allocation = cash * allocation / next_open;
+            let quantity_by_cash = cash / (next_open * (ONE + fee));
+            let candidate_quantity = quantity_by_risk.min(quantity_by_allocation).min(quantity_by_cash);
+            if candidate_quantity <= ZERO {
+                continue;
+            }
+
+            let entry_fee = candidate_quantity * next_open * fee;
+            let entry_cost = candidate_quantity * next_open + entry_fee;
+            cash -= entry_cost;
+            total_fees += entry_fee;
+            position = Some(Position {
+                quantity: candidate_quantity,
+                entry_price: next_open,
+                entry_fee,
+                entry_cost,
+                entry_timestamp: candles[index + 1].timestamp.clone(),
+            });
+        } else if signal.action == "SELL" {
+            if let Some(pos) = position.clone() {
+                let (allowed, net_pnl, net_return) = exit_is_allowed(
+                    pos.quantity, pos.entry_price, pos.entry_fee, next_open, fee, min_profit
+                )?;
+                if allowed {
+                    close_position(
+                        &mut position, &mut cash, &mut total_fees, &mut trades,
+                        next_open, &candles[index + 1].timestamp,
+                        "Strategy SELL signal (profit guard passed)", fee, min_profit,
+                    )?;
+                } else if net_pnl <= ZERO {
+                    blocked_loss_sells += 1;
+                } else if net_return < min_profit {
+                    blocked_below_target_sells += 1;
+                }
+            }
+        }
+    }
+
+    let last_close = dec_from_f64(*closes.last().unwrap_or(&0.0), "last_close")?;
+    let final_equity = mark_equity(cash, position.as_ref(), last_close, fee);
+    let mut unrealized_pnl = ZERO;
+    let mut open_position = None;
+
+    if let Some(pos) = position.as_ref() {
+        let net_proceeds = pos.quantity * last_close * (ONE - fee);
+        unrealized_pnl = net_proceeds - pos.entry_cost;
+        let target_price = minimum_exit_price(
+            pos.quantity, pos.entry_price, pos.entry_fee, fee, min_profit
+        )?;
+        let (_, current_net_return) = calculate_net_exit_metrics(
+            pos.quantity, pos.entry_price, pos.entry_fee, last_close, fee
+        )?;
+        let held_days = date_days_between(&pos.entry_timestamp, &candles.last().unwrap().timestamp);
+        open_position = Some(OpenPositionOutput {
+            status: "OPEN_NOT_SOLD_BELOW_PROFIT_FLOOR".to_string(),
+            entry_price: f64_from_dec(pos.entry_price),
+            last_close: f64_from_dec(last_close),
+            quantity: f64_from_dec(pos.quantity),
+            entry_cost_including_fee: f64_from_dec(pos.entry_cost),
+            unrealized_pnl_after_estimated_exit_fee: f64_from_dec(unrealized_pnl),
+            unrealized_net_return_pct: f64_from_dec(current_net_return),
+            minimum_net_profit_to_sell_pct: f64_from_dec(min_profit),
+            minimum_exit_price_after_fees: f64_from_dec(target_price),
+            held_days,
+        });
+    }
+
+    let mut daily_returns: Vec<f64> = Vec::new();
+    let mut previous_equity = initial_cash;
+    for equity in daily_equity.values() {
+        if previous_equity > ZERO {
+            daily_returns.push(f64_from_dec((*equity / previous_equity - ONE) * HUNDRED));
+        }
+        previous_equity = *equity;
+    }
+
+    let daily_observations = daily_returns.len();
+    let daily_target_hits = daily_returns.iter().filter(|v| **v >= f64_from_dec(daily_target)).count();
+    let daily_hit_rate = if daily_observations == 0 { 0.0 } else {
+        daily_target_hits as f64 / daily_observations as f64 * 100.0
+    };
+    let mean_daily = if daily_observations == 0 { None } else {
+        Some(daily_returns.iter().sum::<f64>() / daily_observations as f64)
+    };
+    let best_daily = daily_returns.iter().copied().reduce(f64::max);
+    let worst_daily = daily_returns.iter().copied().reduce(f64::min);
+
+    let mut running_peak = initial_cash;
+    let mut max_drawdown = ZERO;
+    for mark in equity_marks {
+        if mark > running_peak { running_peak = mark; }
+        if running_peak > ZERO {
+            let drawdown = (mark / running_peak - ONE) * HUNDRED;
+            if drawdown < max_drawdown { max_drawdown = drawdown; }
+        }
+    }
+
+    let wins = trades.iter().filter(|trade| trade.pnl_after_fees > 0.0).count();
+    let win_rate = if trades.is_empty() { 0.0 } else {
+        wins as f64 / trades.len() as f64 * 100.0
+    };
+
+    Ok(BacktestOutput {
+        initial_cash: f64_from_dec(initial_cash),
+        final_equity: f64_from_dec(final_equity),
+        return_pct: f64_from_dec((final_equity / initial_cash - ONE) * HUNDRED),
+        closed_trades: trades.len(),
+        win_rate_pct: win_rate,
+        total_fees: f64_from_dec(total_fees),
+        trades,
+        open_position,
+        unrealized_pnl: f64_from_dec(unrealized_pnl),
+        blocked_loss_sell_count: blocked_loss_sells,
+        blocked_below_target_sell_count: blocked_below_target_sells,
+        min_net_profit_pct: f64_from_dec(min_profit),
+        daily_return_target_pct: f64_from_dec(daily_target),
+        daily_observation_days: daily_observations,
+        daily_target_days_met: daily_target_hits,
+        daily_target_hit_rate_pct: daily_hit_rate,
+        mean_daily_return_pct: mean_daily,
+        best_daily_return_pct: best_daily,
+        worst_daily_return_pct: worst_daily,
+        max_drawdown_pct: f64_from_dec(max_drawdown),
+    })
+}
+
+fn analyze(candles: Vec<Candle>, config: EngineConfig) -> Result<EngineOutput, String> {
+    validate_config(&config)?;
+    let (opens, highs, lows, closes) = parse_candles(&candles)?;
+    let indicators = calculate_indicators(&highs, &lows, &closes);
+    let signal = if closes.len() >= 2 {
+        signal_at(closes.len() - 1, &closes, &indicators, false)
+    } else {
+        SignalOutput {
+            action: "HOLD".to_string(),
+            reason: "Cần ít nhất hai nến để đánh giá chiến lược.".to_string(),
+            close: *closes.last().unwrap_or(&0.0),
+            rsi: None,
+            atr: None,
+        }
+    };
+    let backtest = backtest(&candles, &opens, &highs, &lows, &closes, &indicators, &config)?;
+    Ok(EngineOutput {
+        engine: "rust".to_string(),
+        engine_version: env!("CARGO_PKG_VERSION").to_string(),
+        signal,
+        backtest,
+    })
+}
+
+#[pyfunction]
+fn analyze_candles(candles_json: &str, config_json: &str) -> PyResult<String> {
+    let candles: Vec<Candle> = serde_json::from_str(candles_json)
+        .map_err(|err| PyValueError::new_err(format!("Invalid candles JSON: {err}")))?;
+    let config: EngineConfig = serde_json::from_str(config_json)
+        .map_err(|err| PyValueError::new_err(format!("Invalid engine config JSON: {err}")))?;
+    let result = analyze(candles, config).map_err(PyValueError::new_err)?;
+    serde_json::to_string(&result)
+        .map_err(|err| PyValueError::new_err(format!("Cannot serialize Rust result: {err}")))
+}
+
+#[pyfunction]
+fn exit_metrics(
+    quantity: &str, entry_price: &str, entry_fee: &str, exit_price: &str, fee_rate: &str
+) -> PyResult<(String, String)> {
+    let q = dec(quantity, "quantity").map_err(PyValueError::new_err)?;
+    let entry = dec(entry_price, "entry_price").map_err(PyValueError::new_err)?;
+    let paid_fee = dec(entry_fee, "entry_fee").map_err(PyValueError::new_err)?;
+    let exit = dec(exit_price, "exit_price").map_err(PyValueError::new_err)?;
+    let fee = dec(fee_rate, "fee_rate").map_err(PyValueError::new_err)?;
+    let (pnl, ret) = calculate_net_exit_metrics(q, entry, paid_fee, exit, fee)
+        .map_err(PyValueError::new_err)?;
+    Ok((pnl.to_string(), ret.to_string()))
+}
+
+#[pyfunction]
+fn minimum_exit_price_py(
+    quantity: &str, entry_price: &str, entry_fee: &str, fee_rate: &str, min_profit_pct: &str
+) -> PyResult<String> {
+    let q = dec(quantity, "quantity").map_err(PyValueError::new_err)?;
+    let entry = dec(entry_price, "entry_price").map_err(PyValueError::new_err)?;
+    let paid_fee = dec(entry_fee, "entry_fee").map_err(PyValueError::new_err)?;
+    let fee = dec(fee_rate, "fee_rate").map_err(PyValueError::new_err)?;
+    let hurdle = dec(min_profit_pct, "min_profit_pct").map_err(PyValueError::new_err)?;
+    minimum_exit_price(q, entry, paid_fee, fee, hurdle)
+        .map(|price| price.to_string())
+        .map_err(PyValueError::new_err)
+}
+
+#[pyfunction]
+fn exit_is_allowed_py(
+    quantity: &str, entry_price: &str, entry_fee: &str, exit_price: &str,
+    fee_rate: &str, min_profit_pct: &str
+) -> PyResult<(bool, String, String)> {
+    let q = dec(quantity, "quantity").map_err(PyValueError::new_err)?;
+    let entry = dec(entry_price, "entry_price").map_err(PyValueError::new_err)?;
+    let paid_fee = dec(entry_fee, "entry_fee").map_err(PyValueError::new_err)?;
+    let exit = dec(exit_price, "exit_price").map_err(PyValueError::new_err)?;
+    let fee = dec(fee_rate, "fee_rate").map_err(PyValueError::new_err)?;
+    let hurdle = dec(min_profit_pct, "min_profit_pct").map_err(PyValueError::new_err)?;
+    let (allowed, pnl, ret) = exit_is_allowed(q, entry, paid_fee, exit, fee, hurdle)
+        .map_err(PyValueError::new_err)?;
+    Ok((allowed, pnl.to_string(), ret.to_string()))
+}
+
+#[pyfunction]
+fn engine_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+#[pymodule]
+fn _rust_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(analyze_candles, m)?)?;
+    m.add_function(wrap_pyfunction!(exit_metrics, m)?)?;
+    m.add_function(wrap_pyfunction!(minimum_exit_price_py, m)?)?;
+    m.add_function(wrap_pyfunction!(exit_is_allowed_py, m)?)?;
+    m.add_function(wrap_pyfunction!(engine_version, m)?)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blocks_any_negative_pnl_even_if_tiny() {
+        let (allowed, pnl, pct) = exit_is_allowed(
+            dec("1", "q").unwrap(), dec("100", "entry").unwrap(),
+            dec("0.1", "entry fee").unwrap(), dec("100.200000", "exit").unwrap(),
+            dec("0.001", "fee").unwrap(), dec("1.5", "target").unwrap(),
+        ).unwrap();
+        assert!(!allowed);
+        assert!(pnl < ZERO);
+        assert!(pct < ZERO);
+    }
+
+    #[test]
+    fn blocks_positive_return_below_profit_floor() {
+        let (allowed, pnl, pct) = exit_is_allowed(
+            dec("1", "q").unwrap(), dec("100", "entry").unwrap(),
+            dec("0.1", "entry fee").unwrap(), dec("100.25", "exit").unwrap(),
+            dec("0.001", "fee").unwrap(), dec("1.5", "target").unwrap(),
+        ).unwrap();
+        assert!(!allowed);
+        assert!(pnl > ZERO);
+        assert!(pct > ZERO && pct < dec("1.5", "target").unwrap());
+    }
+
+    #[test]
+    fn computed_take_profit_clears_minimum_net_return() {
+        let target = minimum_exit_price(
+            dec("1", "q").unwrap(), dec("100", "entry").unwrap(),
+            dec("0.1", "entry fee").unwrap(), dec("0.001", "fee").unwrap(),
+            dec("1.5", "target").unwrap(),
+        ).unwrap();
+        let (_, pnl, pct) = exit_is_allowed(
+            dec("1", "q").unwrap(), dec("100", "entry").unwrap(),
+            dec("0.1", "entry fee").unwrap(), target,
+            dec("0.001", "fee").unwrap(), dec("1.5", "target").unwrap(),
+        ).unwrap();
+        assert!(pnl > ZERO);
+        assert!(pct >= dec("1.5", "target").unwrap());
+    }
+
+    #[test]
+    fn ema_requires_full_warmup_period() {
+        let values = vec![1.0, 2.0, 3.0, 4.0, 5.0];
+        let result = ema(&values, 3);
+        assert!(result[0].is_none());
+        assert!(result[1].is_none());
+        assert!(result[2].is_some());
+    }
+}

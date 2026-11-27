@@ -387,7 +387,7 @@ class TelegramQuantBot:
             if command == "whoami":
                 self.send_text(
                     chat_id,
-                    f"Telegram user ID của tài khoản này: {user_id}\\n"
+                    f"Telegram user ID của tài khoản này: {user_id}\n"
                     "Hãy đặt TELEGRAM_ALLOWED_USER_IDS bằng số này rồi khởi động lại bot.",
                 )
             return
@@ -400,7 +400,7 @@ class TelegramQuantBot:
         if command == "whoami":
             self.send_text(
                 chat_id,
-                f"Telegram user ID của tài khoản này: {user_id}\\n"
+                f"Telegram user ID của tài khoản này: {user_id}\n"
                 "Tài khoản này đã nằm trong TELEGRAM_ALLOWED_USER_IDS.",
             )
             return

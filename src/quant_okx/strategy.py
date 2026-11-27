@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import pandas as pd
 
@@ -18,6 +18,7 @@ class Signal:
     close: float
     rsi: float
     atr: float
+    quant_model: dict = field(default_factory=dict)
 
 
 def evaluate_signal(candles_with_indicators: pd.DataFrame, in_position: bool = False) -> Signal:
@@ -33,6 +34,7 @@ def evaluate_signal(candles_with_indicators: pd.DataFrame, in_position: bool = F
         close=float(value["close"]),
         rsi=float("nan") if value["rsi"] is None else float(value["rsi"]),
         atr=float("nan") if value["atr"] is None else float(value["atr"]),
+        quant_model=value.get("quant_model", {}),
     )
 
 

@@ -2790,9 +2790,9 @@ mod tests {
     #[test]
     fn account_allocator_obeys_total_and_per_asset_cash_caps():
         let candidates = vec![
-            account_candidate("BTC-USDT", "range_or_transition", "GRID_RANGE_MARKET", true),
+            account_candidate("BTC-USDT", "range_or_transition", "GRID_RANGE_MARKET", false),
             account_candidate("ETH-USDT", "range_or_transition", "GRID_RANGE_MARKET", false),
-            account_candidate("SOL-USDT", "bear_trend", "DEFENSIVE_WAIT_FOR_TREND", false),
+            account_candidate("SOL-USDT", "range_or_transition", "WAIT_FOR_CONFIRMATION", true),
         ];
         let result = allocate_account(candidates, account_allocator_config()).unwrap();
 
@@ -2800,9 +2800,12 @@ mod tests {
         assert!(result.total_allocated_usdt <= result.deployment_cap_usdt + 1e-8);
         assert!(result.recommendations.iter().all(|item| item.allocation_usdt <= 250.0 + 1e-8));
         let sol = result.recommendations.iter().find(|item| item.instrument == "SOL-USDT").unwrap();
-        assert_eq!(sol.strategy, "HOLD");
+        assert_eq!(sol.strategy, "WAIT");
         assert_eq!(sol.allocation_usdt, 0.0);
-        assert!(result.recommendations.iter().any(|item| item.dca_budget_usdt > 0.0));
+        assert!(sol.dca_budget_usdt > 0.0);
+        for item in &result.recommendations {
+            assert!(item.allocation_usdt + item.dca_budget_usdt <= 250.0 + 1e-8);
+        }
     }
 
     #[test]

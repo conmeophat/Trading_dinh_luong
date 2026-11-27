@@ -85,3 +85,16 @@ def test_high_volatility_blocks_scalp_screen_even_if_monte_carlo_is_positive():
     )
     assert result["rust_quant_context"]["regime"] == "high_volatility"
     assert result["scalp_gate"]["status"] == "BLOCKED_BY_MARKET_RISK_GATE"
+
+
+def test_scalp_screen_blocks_when_rust_regime_context_is_unavailable(monkeypatch):
+    from quant_okx import probability_engine
+
+    def rust_unavailable(*args, **kwargs):
+        raise RuntimeError("native market regime unavailable")
+
+    monkeypatch.setattr(probability_engine, "evaluate_portfolio_brain", rust_unavailable)
+    result = forecast_from_candles(
+        candles(drift=0.001), "BTC-USDT", "4H", simulations=1000, seed=11
+    )
+    assert result["scalp_gate"]["status"] == "BLOCKED_RUST_MARKET_CONTEXT_UNAVAILABLE"

@@ -3,9 +3,11 @@ from datetime import datetime, timezone
 
 import pytest
 
+from quant_okx.forecast_tracking import record_ai_forecast
 from quant_okx.ai_forecasts import (
     AIForecastError,
     ai_forecast_consensus,
+    parse_ai_forecast,
     build_three_ai_prompts,
     import_ai_forecast,
     parse_ai_forecast,
@@ -18,6 +20,8 @@ def block(provider="chatgpt"):
         "as_of": "2026-11-27T20:00:00+07:00",
         "forecasts": [{
             "asset": "BTC",
+            "bar": "4H",
+            "reference_price": 90000,
             "horizon": "7d",
             "probability_up": 0.61,
             "price_p10": 80000,
@@ -59,3 +63,15 @@ def test_three_ai_prompts_are_distinct_and_require_all_twelve_forecasts():
     assert set(prompts) == {"chatgpt", "deepseek", "gemini"}
     assert len({value for value in prompts.values()}) == 3
     assert all("12 dòng forecasts" in value for value in prompts.values())
+
+
+
+def test_ai_forecast_reference_price_is_recorded_for_later_scoring(tmp_path):
+    parsed = parse_ai_forecast(block("gemini"))
+    store = tmp_path / "tracked.jsonl"
+    assert record_ai_forecast(parsed, store) == 1
+    import json as json_module
+    row = json_module.loads(store.read_text(encoding="utf-8"))
+    assert row["provider"] == "gemini"
+    assert row["reference_price"] == 90000
+    assert row["bar"] == "4H"

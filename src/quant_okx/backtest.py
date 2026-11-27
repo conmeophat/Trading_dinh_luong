@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 
 import pandas as pd
 
@@ -79,23 +79,23 @@ def run_backtest(
         if pd.isna(next_open) or next_open <= 0:
             continue
 
-        # Conservative stop handling: if a bar's low crosses the stop,
-        # assume the stop was filled at the stop price.
+        # A gap below the stop is filled at the worse opening price.
         if quantity > 0 and float(row["low"]) <= stop_price:
-            close_position(stop_price, row.get("timestamp", index), "ATR stop")
+            row_open = float(row["open"])
+            stop_fill = min(stop_price, row_open) if row_open > 0 else stop_price
+            close_position(stop_fill, row.get("timestamp", index), "ATR stop")
             continue
 
         signal = evaluate_signal(frame.iloc[: index + 1], in_position=quantity > 0)
         if signal.action == "BUY" and quantity == 0:
             atr = float(signal.atr)
-            if atr <= 0 or not pd.notna(atr):
+            if not pd.notna(atr) or atr <= 0:
                 continue
             stop_distance = atr * stop_atr_multiple
             risk_budget = cash * risk_per_trade
             quantity_by_risk = risk_budget / stop_distance
             quantity_by_allocation = cash * max_allocation / next_open
             candidate_quantity = min(quantity_by_risk, quantity_by_allocation)
-            # Leave room for the entry fee.
             candidate_quantity = min(candidate_quantity, cash / (next_open * (1 + fee_rate)))
             if candidate_quantity <= 0:
                 continue

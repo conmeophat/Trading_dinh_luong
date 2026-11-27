@@ -2351,4 +2351,66 @@ mod tests {
         assert_eq!(model.regime, "range_or_transition");
     }
 
+
+    fn portfolio_test_config() -> PortfolioBrainConfig {
+        PortfolioBrainConfig {
+            available_cash: "200".to_string(),
+            fee_rate: "0.001".to_string(),
+            max_deploy_pct: "0.50".to_string(),
+            grid_levels: 5,
+            darvas_lookback: 20,
+            average_entry_price: "0".to_string(),
+            current_quantity: "0".to_string(),
+            dca_budget_usdt: "0".to_string(),
+            min_order_usdt: "10".to_string(),
+            max_dca_levels: 12,
+        }
+    }
+
+    #[test]
+    fn hybrid_brain_confirms_darvas_only_with_quant_and_volume_confirmation() {
+        let mut candles = model_test_candles(260, 0.25, 0.002);
+        let last = candles.len() - 1;
+        let previous_close = candles[last - 1].close.parse::<f64>().unwrap();
+        let breakout = previous_close + 10.0;
+        candles[last].open = breakout.to_string();
+        candles[last].close = breakout.to_string();
+        candles[last].high = (breakout + 0.4).to_string();
+        candles[last].low = (breakout - 0.4).to_string();
+        candles[last].volume = Some("5000".to_string());
+
+        let result = evaluate_portfolio_brain(candles, portfolio_test_config()).unwrap();
+        assert_eq!(result.darvas.status, "CONFIRMED_UP_BREAKOUT");
+        assert_eq!(result.selected_strategy, "DARVAS_BREAKOUT_WITH_QUANT_CONFIRMATION");
+        assert!(result.darvas.trigger_price.is_some());
+        assert!(result.darvas.invalidation_price.unwrap() < result.current_price);
+        assert!(result.capital.earmarked_budget_usdt <= result.capital.deployment_cap_usdt + 1e-8);
+    }
+
+    #[test]
+    fn hybrid_brain_keeps_dca_inside_the_shared_cash_deployment_cap() {
+        let candles = model_test_candles(160, -0.22, 0.006);
+        let mut config = portfolio_test_config();
+        config.average_entry_price = "200".to_string();
+        config.current_quantity = "1".to_string();
+        config.dca_budget_usdt = "150".to_string();
+
+        let result = evaluate_portfolio_brain(candles, config).unwrap();
+        assert_eq!(result.quant.regime, "bear_trend");
+        assert_eq!(result.selected_strategy, "DEFENSIVE_WAIT_FOR_TREND");
+        let dca = result.dca.unwrap();
+        assert_eq!(dca.execution_gate, "WAIT_FOR_TREND_STABILIZATION");
+        assert!(dca.budget_usdt <= 100.0 + 1e-8);
+        assert!(result.capital.earmarked_budget_usdt <= result.capital.deployment_cap_usdt + 1e-8);
+        assert!(result.capital.unallocated_reserve_usdt >= 100.0 - 1e-8);
+    }
+
+    #[test]
+    fn hybrid_brain_rejects_deploy_budget_above_seventy_five_percent() {
+        let mut config = portfolio_test_config();
+        config.max_deploy_pct = "0.80".to_string();
+        let candles = model_test_candles(100, 0.0, 0.004);
+        assert!(evaluate_portfolio_brain(candles, config).is_err());
+    }
+
 }

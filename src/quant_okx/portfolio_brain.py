@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import math
 from typing import Any
+from decimal import Decimal
 
 from . import _rust_engine
 from .backtest import _serialize_candles
@@ -87,7 +88,50 @@ def evaluate_portfolio_brain(
         _serialize_candles(candles),
         json.dumps(config, ensure_ascii=False, separators=(",", ":")),
     )
-    return json.loads(raw)
+    result = json.loads(raw)
+    position_is_open = float(current_quantity or 0.0) > 0 and float(average_entry_price or 0.0) > 0
+    if position_is_open:
+        quantity = float(current_quantity)
+        entry_price = float(average_entry_price)
+        current_price = float(candles.iloc[-1]["close"])
+        entry_fee = quantity * entry_price * fee_rate
+        net_pnl, net_return = _rust_engine.exit_metrics(
+            str(quantity), str(entry_price), str(entry_fee), str(current_price), str(fee_rate)
+        )
+        raw_action = result["quant"]["action"]
+        guarded = json.loads(_rust_engine.evaluate_position_signal_json(
+            _serialize_candles(candles),
+            str(quantity),
+            str(entry_price),
+            str(fee_rate),
+            "1.5",
+        ))
+        result["quant"]["action"] = guarded["action"]
+        result["quant"]["reason"] = guarded["reason"]
+        result["quant"]["raw_action_before_pnl_gate"] = raw_action
+        result["quant"]["sell_gate"] = {
+            "minimum_net_return_pct": 1.5,
+            "net_pnl_after_estimated_entry_and_exit_fees_usdt": float(net_pnl),
+            "net_return_after_estimated_entry_and_exit_fees_pct": float(net_return),
+            "sell_allowed_by_pnl_gate": float(net_pnl) > 0 and float(net_return) >= 1.5,
+            "status": (
+                "SELL_ALLOWED_PNL_FLOOR_PASSED"
+                if float(net_pnl) > 0 and float(net_return) >= 1.5
+                else "SELL_BLOCKED_HOLD_POSITION"
+            ),
+        }
+        if raw_action == "SELL" and guarded["action"] != "SELL":
+            result["raw_selected_strategy_before_pnl_gate"] = result["selected_strategy"]
+            result["selected_strategy"] = "HOLD_POSITION_SELL_BLOCKED_BY_PNL_GATE"
+            result["overall_gate"] = "SELL_BLOCKED_UNTIL_NET_PNL_AT_LEAST_1_5_PERCENT"
+            result["decision_reason"] = guarded["reason"]
+    else:
+        result["quant"]["sell_gate"] = {
+            "status": "NO_OPEN_POSITION",
+            "minimum_net_return_pct": 1.5,
+            "sell_allowed_by_pnl_gate": False,
+        }
+    return result
 
 
 def calculate_portfolio_brain(
@@ -107,13 +151,15 @@ def calculate_portfolio_brain(
     pair = normalize_instrument(instrument)
     settings = load_settings()
     effective_bar = (bar or settings.bar).upper()
-    effective_limit = candle_limit or settings.candle_limit
+    effective_limit = candle_limit
     if effective_bar not in {"1H", "4H", "1D"}:
         raise ValueError("Khung nến chỉ nhận 1H, 4H hoặc 1D.")
-    if not 60 <= effective_limit <= 300:
-        raise ValueError("Cần lấy từ 60 đến 300 nến đã đóng.")
+    if effective_limit is not None and not 60 <= effective_limit <= 100000:
+        raise ValueError("candle_limit phải từ 60 đến 100.000; bỏ trống để lấy toàn bộ lịch sử.")
     client = OKXPublicClient(settings.base_url)
-    candles = client.get_candles(pair, effective_bar, effective_limit, closed_only=True)
+    candles = client.get_history_candles(
+        pair, effective_bar, limit=effective_limit, closed_only=True
+    )
     result = evaluate_portfolio_brain(
         candles,
         available_cash,
@@ -128,4 +174,12 @@ def calculate_portfolio_brain(
     result["instrument"] = pair
     result["bar"] = effective_bar
     result["last_candle_utc"] = str(candles.iloc[-1]["timestamp"])
+    result["history_collection"] = {
+        "mode": candles.attrs.get("history_mode", "unknown"),
+        "history_complete": candles.attrs.get("history_complete"),
+        "safety_cap_reached": candles.attrs.get("history_safety_cap_reached", False),
+        "rows": len(candles),
+        "oldest_candle": str(candles.iloc[0]["timestamp"]),
+        "newest_candle": str(candles.iloc[-1]["timestamp"]),
+    }
     return result

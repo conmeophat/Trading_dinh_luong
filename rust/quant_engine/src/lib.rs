@@ -971,7 +971,32 @@ fn backtest(
             if sizing_distance <= ZERO {
                 continue;
             }
-            let risk_budget = cash * risk;
+            // Adaptive risk sizing: the raw configured risk is scaled down
+            // when conviction is weak, volatility is elevated, or the regime
+            // is not a confirmed bullish trend. It never increases base risk.
+            let model = &signal.quant_model;
+            let confidence_scale = 0.35
+                + 0.65 * (model.confidence_pct / 100.0).max(0.0).min(1.0);
+            let score_scale = (model.composite_score / 100.0).max(0.35).min(1.0);
+            let atr_pct = indicators.atr[index].unwrap_or(0.0) / closes[index] * 100.0;
+            let volatility_scale = if atr_pct < 1.0 {
+                1.0
+            } else if atr_pct < 2.0 {
+                0.85
+            } else if atr_pct < 4.0 {
+                0.65
+            } else {
+                0.40
+            };
+            let regime_scale = if model.regime == "bull_trend" {
+                1.0
+            } else if model.regime == "range_or_transition" {
+                0.70
+            } else {
+                0.45
+            };
+            let adaptive_scale = confidence_scale * score_scale * volatility_scale * regime_scale;
+            let risk_budget = cash * risk * dec_from_f64(adaptive_scale, "adaptive_risk_scale")?;
             let quantity_by_risk = risk_budget / sizing_distance;
             let quantity_by_allocation = cash * allocation / next_open;
             let quantity_by_cash = cash / (next_open * (ONE + fee));
@@ -1149,8 +1174,17 @@ fn analyze_candles(candles_json: &str, config_json: &str) -> PyResult<String> {
 struct IndicatorOutput {
     ema_fast: Option<f64>,
     ema_slow: Option<f64>,
+    ema200: Option<f64>,
     rsi: Option<f64>,
     atr: Option<f64>,
+    macd_hist: Option<f64>,
+    adx14: Option<f64>,
+    plus_di14: Option<f64>,
+    minus_di14: Option<f64>,
+    volume_ratio20: Option<f64>,
+    obv_flow20: Option<f64>,
+    bb_position20: Option<f64>,
+    structure_score20: Option<f64>,
 }
 
 #[pyfunction]
@@ -1158,13 +1192,29 @@ fn indicators_json(candles_json: &str) -> PyResult<String> {
     let candles: Vec<Candle> = serde_json::from_str(candles_json)
         .map_err(|err| PyValueError::new_err(format!("Invalid candles JSON: {err}")))?;
     let (_, highs, lows, closes) = parse_candles(&candles).map_err(PyValueError::new_err)?;
+    let volumes: Vec<f64> = candles.iter().map(|candle| {
+        candle.volume.as_deref()
+            .and_then(|raw| raw.parse::<f64>().ok())
+            .filter(|value| value.is_finite() && *value >= 0.0)
+            .unwrap_or(0.0)
+    }).collect();
     let indicators = calculate_indicators(&highs, &lows, &closes);
+    let advanced = calculate_advanced_indicators(&highs, &lows, &closes, &volumes);
     let rows: Vec<IndicatorOutput> = (0..candles.len())
         .map(|i| IndicatorOutput {
             ema_fast: indicators.ema_fast[i],
             ema_slow: indicators.ema_slow[i],
+            ema200: advanced.ema_200[i],
             rsi: indicators.rsi[i],
             atr: indicators.atr[i],
+            macd_hist: advanced.macd_hist[i],
+            adx14: advanced.adx14[i],
+            plus_di14: advanced.plus_di14[i],
+            minus_di14: advanced.minus_di14[i],
+            volume_ratio20: advanced.volume_ratio20[i],
+            obv_flow20: advanced.obv_flow20[i],
+            bb_position20: advanced.bb_position20[i],
+            structure_score20: advanced.structure_score20[i],
         })
         .collect();
     serde_json::to_string(&rows)

@@ -9,6 +9,7 @@ from quant_okx.backtest import (
     exit_is_allowed,
     minimum_exit_price,
     run_backtest,
+    _serialize_candles,
     rust_engine_version,
 )
 from quant_okx.config import Settings
@@ -151,3 +152,11 @@ def test_backtest_reports_marked_to_market_sharpe_sortino_and_volatility_fields(
     assert "annualized_sortino_ratio" in metrics
     if metrics["annualized_sharpe_ratio"] is not None:
         assert abs(metrics["annualized_sharpe_ratio"]) < 1e9
+
+
+def test_rust_backtest_serializes_trade_timestamps_in_vietnam_timezone():
+    serialized = _serialize_candles(make_candles(2))
+    import json
+    rows = json.loads(serialized)
+    assert rows[0]["timestamp"].endswith("+07:00")
+    assert rows[0]["timestamp"].startswith("2026-01-01T07:00:00")

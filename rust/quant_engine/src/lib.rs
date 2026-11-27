@@ -31,6 +31,9 @@ struct EngineConfig {
     atr_sizing_multiple: String,
     min_net_profit_pct: String,
     daily_return_target_pct: String,
+    daily_return_target_step_pct: String,
+    weekly_return_target_pct: String,
+    assumed_additional_latency_ms: u64,
 }
 
 impl Default for EngineConfig {
@@ -43,6 +46,9 @@ impl Default for EngineConfig {
             atr_sizing_multiple: "2.0".to_string(),
             min_net_profit_pct: "1.5".to_string(),
             daily_return_target_pct: "1.5".to_string(),
+            daily_return_target_step_pct: "0.5".to_string(),
+            weekly_return_target_pct: "20".to_string(),
+            assumed_additional_latency_ms: 0,
         }
     }
 }
@@ -110,6 +116,38 @@ struct BacktestOutput {
     annualized_sharpe_ratio: Option<f64>,
     annualized_sortino_ratio: Option<f64>,
     max_drawdown_pct: f64,
+    daily_return_target_step_pct: f64,
+    weekly_return_target_pct: f64,
+    weekly_observation_weeks: usize,
+    weekly_target_weeks_met: usize,
+    weekly_target_hit_rate_pct: f64,
+    best_weekly_return_pct: Option<f64>,
+    worst_weekly_return_pct: Option<f64>,
+    daily_performance: Vec<DailyPerformanceOutput>,
+    weekly_performance: Vec<WeeklyPerformanceOutput>,
+    assumed_additional_latency_ms: u64,
+    report_timezone: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct DailyPerformanceOutput {
+    local_date: String,
+    weekday_index_monday_zero: usize,
+    daily_target_pct: f64,
+    realized_return_pct: f64,
+    target_met: bool,
+    weekly_return_to_date_pct: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct WeeklyPerformanceOutput {
+    week_start_local_date: String,
+    first_observed_date: String,
+    observed_days: usize,
+    complete_week: bool,
+    weekly_return_pct: f64,
+    weekly_target_pct: f64,
+    target_met: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -343,6 +381,7 @@ struct QuantModelOutput {
     confidence_pct: f64,
     regime: String,
     risk_gate: String,
+    regime_policy: String,
     factors: FactorScores,
     ema200: Option<f64>,
     macd_hist: Option<f64>,
@@ -671,6 +710,18 @@ fn evaluate_quant_model_at(
         "RESEARCH_SIGNAL_ONLY"
     };
 
+    let regime_policy = if high_volatility {
+        "HIGH_VOLATILITY_OBSERVE_ONLY"
+    } else if regime == "range_or_transition" {
+        "SIDEWAYS_RANGE_GRID_ONLY"
+    } else if regime == "bull_trend" {
+        "BULL_TREND_RESEARCH_ONLY"
+    } else if regime == "bear_trend" {
+        "BEAR_TREND_DEFENSIVE_NO_NEW_BUYS"
+    } else {
+        "WAIT_FOR_REGIME_CONFIRMATION"
+    };
+
     let can_enter = !high_volatility
         && !strong_bear
         && confidence >= 50.0
@@ -715,6 +766,7 @@ fn evaluate_quant_model_at(
         confidence_pct: confidence,
         regime: regime.to_string(),
         risk_gate: risk_gate.to_string(),
+        regime_policy: regime_policy.to_string(),
         factors,
         ema200,
         macd_hist,

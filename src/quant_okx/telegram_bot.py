@@ -1102,7 +1102,6 @@ class TelegramQuantBot:
                 instrument,
                 cash,
                 bar=self.bar,
-                candle_limit=self.candle_limit,
                 average_entry_price=average_entry,
                 current_quantity=quantity,
                 dca_budget_usdt=dca_budget,

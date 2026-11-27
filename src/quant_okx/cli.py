@@ -42,6 +42,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--forecast", action="store_true", help="Mô phỏng xác suất BTC/ETH/SOL từ dữ liệu OKX.")
     parser.add_argument("--forecast-prompts", action="store_true", help="Tạo prompt riêng cho ChatGPT/DeepSeek/Gemini.")
     parser.add_argument("--forecast-simulations", type=int, default=6000, help="Số kịch bản mỗi horizon và tài sản (1.000–50.000).")
+    parser.add_argument("--history-limit", type=int, default=2500, help="Số nến lịch sử OKX dùng cho forecast (100–5.000).")
     parser.add_argument("--import-ai-forecast", default=None, metavar="FILE|-", help="Nhập JSON dự báo từ một trong ba AI.")
     parser.add_argument("--ai-forecast-consensus", action="store_true", help="Xem dự báo AI đã nhập.")
     parser.add_argument("--ai-forecast-store", default=str(DEFAULT_AI_FORECAST_STORE), help="Đường dẫn lịch sử dự báo AI.")
@@ -121,7 +122,7 @@ def main() -> None:
         raise ValueError("Chỉ chọn một trong --forecast hoặc --forecast-prompts.")
     if args.forecast or args.forecast_prompts:
         result = forecast_all_assets(
-            bar=args.bar, candle_limit=args.limit, simulations=args.forecast_simulations,
+            bar=args.bar, history_limit=args.history_limit, simulations=args.forecast_simulations,
         )
         if args.forecast_prompts:
             prompts = build_three_ai_prompts(result)

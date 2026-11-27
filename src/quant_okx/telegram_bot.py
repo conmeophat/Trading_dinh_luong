@@ -19,6 +19,7 @@ from typing import Any
 
 import httpx
 
+from .dca import calculate_dca_plan
 from .news_intelligence import (
     DEFAULT_STORE,
     NewsScoreError,
@@ -78,6 +79,77 @@ def looks_like_assessment(text: str) -> bool:
     """Identify a pasted AI score block before attempting strict validation."""
     found = {match.group(1).upper() for match in SCORE_LINE_RE.finditer(text)}
     return set(ASSETS).issubset(found)
+
+
+def parse_dca_arguments(argument: str) -> tuple[str, float, float, float]:
+    """Parse /dca ASSET AVERAGE_ENTRY CURRENT_QUANTITY BUDGET_USDT."""
+    from .dca import normalize_instrument
+
+    parts = argument.split()
+    if len(parts) != 4:
+        raise ValueError(
+            "Cú pháp: /dca BTC GIÁ_VỐN_BQ SỐ_LƯỢNG_BTC NGÂN_SÁCH_USDT\n"
+            "Ví dụ: /dca BTC 95000 0.002 150\n"
+            "Có thể thay BTC bằng ETH hoặc SOL."
+        )
+    instrument = normalize_instrument(parts[0])
+    try:
+        average_entry, quantity, budget = (float(value) for value in parts[1:])
+    except ValueError as exc:
+        raise ValueError("Ba tham số giá vốn, số lượng và ngân sách phải là số.") from exc
+    if not all(value > 0 and value < float("inf") for value in (average_entry, quantity, budget)):
+        raise ValueError("Giá vốn, số lượng và ngân sách phải là số dương hữu hạn.")
+    return instrument, average_entry, quantity, budget
+
+
+def format_dca_plan_message(plan: dict[str, Any]) -> str:
+    """Render the dynamic Rust DCA ladder for Telegram."""
+    instrument = plan.get("instrument", "UNKNOWN")
+    asset = instrument.split("-", 1)[0]
+    lines = [
+        f"🧮 KẾ HOẠCH DCA ĐỊNH LƯỢNG — {asset}",
+        f"Khung nến: {plan.get('bar', 'N/A')} | Nến cuối UTC: {plan.get('last_candle_utc', 'N/A')}",
+        f"Giá thị trường tham chiếu: {_format_number(plan.get('current_market_price'), 4, ' USDT')}",
+        f"Giá vốn bình quân hiện tại: {_format_number(plan.get('average_entry_price'), 4, ' USDT')}",
+        f"Số lượng đang nắm giữ: {_format_number(plan.get('current_quantity'), 8, f' {asset}')}",
+        f"Ngân sách DCA: {_format_number(plan.get('budget_usdt'), 2, ' USDT')}",
+        f"Số tầng được tính động: {plan.get('number_of_levels', 0)}",
+        f"Khoảng cách tầng theo ATR: {_format_number(plan.get('dynamic_spacing_pct'), 2, '%')}",
+        f"Độ sâu kế hoạch tối đa: {_format_number(plan.get('max_planned_depth_pct'), 2, '%')}",
+        f"ATR14: {_format_number(plan.get('atr_pct'), 2, '%')} | RSI14: {_format_number(plan.get('rsi14'), 2)}",
+        f"Trạng thái xu hướng: {plan.get('trend_state', 'N/A')}",
+        f"Cổng an toàn: {plan.get('execution_gate', 'N/A')}",
+        plan.get("execution_gate_reason", ""),
+        "",
+        "CÁC VÙNG MUA DỰ KIẾN (không phải lệnh đã đặt)",
+    ]
+    for level in plan.get("levels", []):
+        lines.extend([
+            f"Tầng {level['level']}: {_format_number(level['price'], 4, ' USDT')}",
+            (
+                f"  Vốn: {_format_number(level['allocation_usdt'], 2, ' USDT')} | "
+                f"Lượng ước tính: {_format_number(level['estimated_quantity'], 8, f' {asset}')}"
+            ),
+            (
+                f"  Giá vốn dự kiến sau tầng này: "
+                f"{_format_number(level['projected_average_price_including_new_fees'], 4, ' USDT')}"
+            ),
+            (
+                f"  Thấp hơn giá vốn: {_format_number(level['discount_from_average_entry_pct'], 2, '%')} | "
+                f"Thấp hơn giá hiện tại: {_format_number(level['discount_from_current_market_pct'], 2, '%')}"
+            ),
+            f"  Cơ sở vùng giá: {level.get('price_source', 'N/A')}",
+        ])
+    lines.extend([
+        "",
+        f"Tổng vốn dự kiến: {_format_number(plan.get('planned_budget_usdt'), 2, ' USDT')}",
+        f"Giá vốn bình quân giả định sau khi khớp tất cả tầng: "
+        f"{_format_number(plan.get('projected_average_price_after_all_levels'), 4, ' USDT')}",
+        "",
+        plan.get("warning", ""),
+        "Bot chỉ lập kế hoạch; không tự đặt lệnh và không bảo đảm giá sẽ khớp.",
+    ])
+    return "\n".join(line for line in lines if line is not None)
 
 
 def _format_number(value: Any, digits: int = 2, suffix: str = "") -> str:
@@ -290,6 +362,10 @@ class TelegramQuantBot:
         if command == "report":
             self._run_quant_report(chat_id)
             return
+        
+        if command == "dca":
+            self._run_dca_plan(chat_id, argument)
+            return
 
         if command == "status":
             assessment, skipped = load_latest_assessment(self.news_store)
@@ -317,6 +393,26 @@ class TelegramQuantBot:
             return
 
         self.send_text(chat_id, "Lệnh không được hỗ trợ. Gõ /help để xem các lệnh.")
+
+    def _run_dca_plan(self, chat_id: int, argument: str) -> None:
+        try:
+            instrument, average_entry, quantity, budget = parse_dca_arguments(argument)
+            plan = calculate_dca_plan(
+                instrument,
+                average_entry,
+                quantity,
+                budget,
+                bar=self.bar,
+                candle_limit=self.candle_limit,
+            )
+        except (ValueError, RuntimeError) as exc:
+            self.send_text(chat_id, "Không tạo được kế hoạch DCA:\n" + str(exc))
+            return
+        except Exception:
+            LOG.exception("Could not create DCA plan")
+            self.send_text(chat_id, "Có lỗi khi tính kế hoạch DCA. Hãy kiểm tra log của bot.")
+            return
+        self.send_text(chat_id, format_dca_plan_message(plan))
 
     def _run_quant_report(self, chat_id: int) -> None:
         command = [

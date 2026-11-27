@@ -1,11 +1,11 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
-build-backend = "setuptools.build_meta"
+requires = ["maturin>=1.9,<2.0"]
+build-backend = "maturin"
 
 [project]
 name = "quant-okx-spot"
-version = "0.1.0"
-description = "Research and backtesting framework for OKX BTC, ETH and SOL spot markets"
+version = "0.2.0"
+description = "Rust-powered quantitative research and backtesting engine for OKX BTC, ETH and SOL Spot"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -19,9 +19,8 @@ dev = [
     "pytest>=8.0",
 ]
 
-[tool.setuptools.packages.find]
-where = ["src"]
-
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-pythonpath = ["src"]
+[tool.maturin]
+manifest-path = "rust/quant_engine/Cargo.toml"
+python-source = "src"
+module-name = "quant_okx._rust_engine"
+features = ["pyo3/extension-module"]

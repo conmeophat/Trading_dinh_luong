@@ -1958,7 +1958,7 @@ fn evaluate_portfolio_brain(
                 }
                 return finalize_portfolio_brain(
                     candles, config, quant, darvas, grid_output, deployment_cap,
-                    primary_budget, decision, gate, reason, fee,
+                    primary_budget, decision, gate, &reason, fee,
                     average_entry, current_quantity, requested_dca_budget, min_order,
                 );
             }

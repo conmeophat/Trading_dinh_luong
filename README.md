@@ -1,38 +1,17 @@
 # Quant Trading System — OKX Spot
 
-Hệ thống nghiên cứu giao dịch định lượng cho **OKX Spot** với ba cặp mặc định:
+Hệ thống nghiên cứu giao dịch định lượng cho **OKX Spot** với ba cặp mặc định: BTC-USDT, ETH-USDT và SOL-USDT.
 
-- BTC-USDT
-- ETH-USDT
-- SOL-USDT
+## Phạm vi
 
-## Phạm vi bản nền tảng
+- Dữ liệu nến OKX Spot đã đóng.
+- EMA, RSI, ATR và các yếu tố định lượng: momentum, realized volatility, drawdown, xu hướng EMA, volume z-score.
+- Bitcoin Halving Cycle: ngày Halving, block height, tiến độ chu kỳ, giai đoạn trước/sau Halving.
+- Halving Event Study: lợi nhuận trước 30 ngày và sau 30/90/180/365 ngày, cùng thống kê max upside và drawdown trong cửa sổ.
+- Halving Phase Performance: thống kê lợi nhuận kỳ hạn 30 ngày theo giai đoạn chu kỳ.
+- Backtesting từng tài sản, mô hình long-only Spot, phí giả định và giới hạn rủi ro.
 
-- Đọc dữ liệu nến Spot công khai từ OKX API V5.
-- Chỉ giữ nến đã đóng để tránh tạo tín hiệu từ nến chưa hoàn tất.
-- Tính EMA, RSI và ATR.
-- Theo dõi chu kỳ Bitcoin Halving: giai đoạn chu kỳ, số ngày từ Halving gần nhất, tiến độ ước tính, block còn lại và ETA Halving tiếp theo.
-- Phân biệt Halving trực tiếp của BTC với biến bối cảnh vĩ mô BTC đối với ETH/SOL.
-- Tạo tín hiệu nghiên cứu BUY / SELL / HOLD theo chiến lược xu hướng + pullback.
-- Backtest từng cặp, có tính phí giao dịch và giới hạn rủi ro/khối lượng.
-
-**Halving không phải tín hiệu mua độc lập.** Lớp Halving hiện được đưa vào báo cáo/ngữ cảnh nghiên cứu, không tự động thay đổi BUY/SELL hoặc tăng giảm vốn. Cần kiểm định ngoài mẫu và walk-forward để đánh giá xem biến chu kỳ có cải thiện chiến lược hay không. Ngày Halving tiếp theo là ước tính theo chiều cao block, không phải lịch cố định.
-
-**Không phải hệ thống cam kết lợi nhuận.** Kết quả backtest không bảo đảm hiệu quả tương lai. Trước khi dùng tiền thật cần kiểm tra dữ liệu, phí thực tế, trượt giá, out-of-sample, walk-forward và OKX Demo Trading.
-
-## Cấu trúc
-
-\`\`\`
-src/quant_okx/
-  config.py        # Tài sản và tham số
-  okx_client.py    # OKX public market data
-  indicators.py    # EMA, RSI, ATR
-  halving_cycle.py # Lịch Halving BTC và cycle features
-  strategy.py      # Quy tắc tín hiệu
-  backtest.py      # Backtest long-only Spot
-  cli.py           # Chạy từ terminal
-tests/
-\`\`\`
+**Lưu ý phương pháp:** Halving là sự kiện giảm phát hành BTC, không phải tín hiệu mua độc lập. Các chỉ số factor hiện dùng để mô tả bối cảnh và phục vụ nghiên cứu, không tự thay đổi tín hiệu BUY/SELL hoặc kích thước vị thế. Mẫu Halving lịch sử rất nhỏ; thống kê mô tả không chứng minh quan hệ nhân quả hay khả năng dự báo.
 
 ## Cài đặt (Windows PowerShell)
 
@@ -43,79 +22,64 @@ python -m pip install --upgrade pip
 python -m pip install -e ".[dev]"
 \`\`\`
 
-Nếu PowerShell chặn kích hoạt môi trường, có thể gọi trực tiếp:
-\`\`\`powershell
-.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
-\`\`\`
-
-## Chạy kiểm thử
+## Chạy phân tích hiện tại
 
 \`\`\`powershell
 python -m pytest
-\`\`\`
-
-## Chạy phân tích và backtest
-
-\`\`\`powershell
 python -m quant_okx.cli --bar 4H --limit 300 --initial-cash 1000
 \`\`\`
 
-Có thể đổi khung nến:
+Chọn khung thời gian:
 \`\`\`powershell
 python -m quant_okx.cli --bar 1H --limit 300
 python -m quant_okx.cli --bar 1D --limit 300
 \`\`\`
 
-Chỉ định tài sản:
-\`\`\`powershell
-python -m quant_okx.cli --instruments BTC-USDT,ETH-USDT,SOL-USDT
+## Halving Event Study dùng dữ liệu dài hạn
+
+OKX recent candles chỉ trả dữ liệu gần đây; vì vậy không được dùng vài trăm nến mới nhất để tuyên bố đã kiểm định các sự kiện 2012/2016. Hãy chuẩn bị CSV BTC daily đủ bao phủ các mốc cần nghiên cứu, với header:
+
+\`\`\`csv
+timestamp,open,high,low,close,volume
+2012-11-27T00:00:00Z,.......
+2012-11-28T00:00:00Z,.......
 \`\`\`
 
-## Halving model
+Sau đó chạy:
 
-- Các mốc đã hoàn tất: 28-11-2012 (block 210,000), 09-07-2016 (420,000), 11-05-2020 (630,000), 20-04-2024 (840,000).
-- Mốc kế tiếp: block 1,050,000; lịch ước tính thay đổi theo tốc độ tạo block.
-- Hệ thống thử đọc chiều cao block hiện tại từ mempool.space. Nếu endpoint không khả dụng, hệ thống dùng ước tính 10 phút/block và đánh dấu nguồn dữ liệu là \`time_estimate\`.
-- Dữ liệu lịch sử trong backtest dùng ước tính block từ thời gian; không phải lịch sử block height tái dựng từ node Bitcoin.
-- Với ETH-USDT và SOL-USDT, đây chỉ là biến đại diện chu kỳ BTC, không phải Halving của ETH hoặc SOL.
-- Không sử dụng Halving một mình để quyết định mua/bán. Chỉ bật tác động đến vị thế sau khi kiểm định thống kê, out-of-sample và walk-forward.
+\`\`\`powershell
+python -m quant_okx.cli --bar 4H --limit 300 --btc-daily-csv .\data\BTC-USDT-1D.csv
+\`\`\`
 
-## Cấu hình phí và quản trị rủi ro
+CSV phải chứa dữ liệu thực; không nội suy hoặc tự tạo các mức giá còn thiếu. Báo cáo sẽ để \`null\` cho mốc/horizon không có dữ liệu đủ, không được xem đó là lợi nhuận 0%.
 
-Các tham số có thể truyền qua biến môi trường:
+Kết quả bổ sung:
+- \`btc_halving_event_study\`: thống kê trước và sau từng kỳ Halving đã hoàn tất.
+- \`btc_halving_phase_performance\`: lợi nhuận 30 ngày theo giai đoạn chu kỳ, lấy mẫu cách nhau 30 ngày để giảm chồng lấn quan sát.
+- \`quant_factors\`: momentum 20/60 bars, realized volatility, drawdown, trend alignment và volume z-score trên từng tài sản.
+
+Các số liệu phụ thuộc chất lượng, nguồn gốc, múi giờ và phạm vi lịch sử của file CSV. Nên ghi nguồn dữ liệu cùng file để tái lập kết quả.
+
+## Cấu hình
 
 - \`OKX_BASE_URL\`: mặc định \`https://www.okx.com\`.
 - \`OKX_INSTRUMENTS\`: mặc định \`BTC-USDT,ETH-USDT,SOL-USDT\`.
-- \`OKX_BAR\`: mặc định \`4H\`.
-- \`OKX_FEE_RATE\`: giả định phí mỗi chiều; mặc định 0.001 (0.10%). Hãy thay bằng mức phí thực tế của tài khoản.
-- \`INITIAL_CASH\`: vốn backtest tính bằng USDT; mặc định 1000.
-- \`RISK_PER_TRADE\`: phần vốn tối đa chịu rủi ro theo khoảng cách stop; mặc định 0.005 (0.5%).
-- \`MAX_ALLOCATION\`: tỷ lệ vốn tối đa phân bổ cho một vị thế; mặc định 0.25 (25%).
-- \`HALVING_BLOCK_HEIGHT_URL\`: tùy chọn URL cung cấp block height dạng văn bản; mặc định mempool.space.
+- \`OKX_BAR\`: \`1H\`, \`4H\`, \`1D\`.
+- \`OKX_FEE_RATE\`: giả định phí mỗi chiều, mặc định 0.001; thay theo tier thực tế.
+- \`INITIAL_CASH\`: vốn backtest USDT, mặc định 1000.
+- \`RISK_PER_TRADE\`: mức rủi ro theo khoảng cách stop, mặc định 0.005.
+- \`MAX_ALLOCATION\`: mức phân bổ tối đa một vị thế, mặc định 0.25.
+- \`HALVING_BLOCK_HEIGHT_URL\`: endpoint chiều cao block hiện tại, mặc định mempool.space.
 
-Ví dụ PowerShell:
-\`\`\`powershell
-$env:OKX_FEE_RATE = "0.001"
-$env:INITIAL_CASH = "1000"
-$env:RISK_PER_TRADE = "0.005"
-python -m quant_okx.cli
-\`\`\`
+## Giới hạn an toàn
 
-Phí mặc định chỉ là giả định phục vụ mô phỏng, không phải biểu phí xác nhận của OKX.
+- Không cần API key để đọc dữ liệu công khai.
+- Không có chức năng đặt/hủy lệnh thật, không Futures, không margin và không đòn bẩy.
+- Backtest chưa mô phỏng đầy đủ order book, partial fills, market impact, latency và exchange lot-size filters.
+- Trước khi sử dụng vốn thật phải thực hiện out-of-sample, walk-forward, kiểm tra phí/trượt giá và OKX Demo Trading.
 
-## Bảo mật và giới hạn an toàn
-
-- Phiên bản nền tảng này **không cần API Key/Secret/Passphrase**.
-- Không có chức năng đặt lệnh, hủy lệnh hoặc rút tài sản.
-- Không dùng Futures, margin hay đòn bẩy.
-- Không đưa API Secret vào mã nguồn hoặc commit lên GitHub.
-- Chỉ cân nhắc tích hợp Demo Trading sau khi có kiểm thử và kiểm soát rủi ro riêng.
-
-## Tài liệu API
+## Tài liệu
 
 - [OKX API V5](https://www.okx.com/docs-v5/en/)
-- Endpoint nến: \`GET /api/v5/market/candles\`
-- [Bitcoin halving schedule](https://bitcoin.org/en/halving)
-- [Mempool.space block-height API](https://mempool.space/docs/api/rest)
-
-Lưu ý: tên miền API thực tế có thể phụ thuộc khu vực tài khoản OKX. Có thể thay \`OKX_BASE_URL\` theo tài liệu/khu vực tài khoản được hỗ trợ.
+- [Bitcoin Halving](https://bitcoin.org/en/halving)
+- [Mempool.space API](https://mempool.space/docs/api/rest)

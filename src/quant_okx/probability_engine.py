@@ -1,0 +1,396 @@
+"""Scenario-based probability forecasts for BTC/ETH/SOL.
+
+The statistical forecaster is deliberately separate from the Rust trade signal:
+it produces distributions and scenario frequencies, not guaranteed outcomes.
+All probabilities are raw model frequencies until walk-forward calibration exists.
+"""
+from __future__ import annotations
+
+import math
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from .config import ALLOWED_INSTRUMENTS, load_settings
+from .okx_client import OKXPublicClient
+from .portfolio_brain import evaluate_portfolio_brain
+from .quant_factors import add_quant_factors, factor_snapshot
+
+ASSETS = ("BTC", "ETH", "SOL")
+BARS_PER_DAY = {"1H": 24, "4H": 6, "1D": 1}
+DEFAULT_HORIZONS_DAYS = (1, 7, 30, 90)
+MODEL_WEIGHTS = {"block_bootstrap": 0.50, "student_t": 0.30, "gaussian": 0.20}
+
+
+def _finite(value: Any) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _sample_model_terminal_returns(
+    returns: np.ndarray,
+    *,
+    horizon_bars: int,
+    simulations: int,
+    model: str,
+    rng: np.random.Generator,
+    block_length: int,
+) -> np.ndarray:
+    """Generate terminal log returns in chunks to bound memory use."""
+    sample = np.asarray(returns, dtype=np.float64)
+    sample = sample[np.isfinite(sample)]
+    if sample.size < 20:
+        raise ValueError("Cần tối thiểu 20 suất sinh lợi hợp lệ để mô phỏng.")
+    mean = float(np.mean(sample))
+    sigma = float(np.std(sample, ddof=1))
+    if not math.isfinite(sigma) or sigma <= 1e-10:
+        sigma = 1e-10
+    # Shrink historical drift towards zero; a short crypto sample should not
+    # extrapolate a brief rally or crash as a permanent expected return.
+    drift = mean * sample.size / (sample.size + 120.0)
+    residuals = sample - mean
+    output = np.empty(simulations, dtype=np.float64)
+    batch_size = 1024
+
+    for offset in range(0, simulations, batch_size):
+        count = min(batch_size, simulations - offset)
+        if model == "block_bootstrap":
+            blocks = int(math.ceil(horizon_bars / block_length))
+            starts = rng.integers(0, residuals.size, size=(count, blocks))
+            shifts = np.arange(block_length, dtype=np.int64)
+            indices = (starts[:, :, None] + shifts[None, None, :]) % residuals.size
+            draws = residuals[indices].reshape(count, -1)[:, :horizon_bars]
+            path_returns = draws + drift
+        elif model == "student_t":
+            degrees_freedom = 5.0
+            draws = rng.standard_t(degrees_freedom, size=(count, horizon_bars))
+            draws /= math.sqrt(degrees_freedom / (degrees_freedom - 2.0))
+            path_returns = drift + sigma * draws
+        elif model == "gaussian":
+            path_returns = rng.normal(drift, sigma, size=(count, horizon_bars))
+        else:
+            raise ValueError(f"Mô hình mô phỏng không hợp lệ: {model}")
+
+        # A single bar cannot compound to a physically meaningless zero/infinite
+        # price in one step; the cap is disclosed as a numerical safety bound.
+        path_returns = np.clip(path_returns, -0.70, 0.70)
+        cumulative = np.sum(path_returns, axis=1)
+        output[offset:offset + count] = cumulative
+
+    return output
+
+
+def _distribution_summary(
+    log_returns: np.ndarray,
+    current_price: float,
+) -> dict[str, Any]:
+    price = current_price * np.exp(np.clip(log_returns, -20.0, 20.0))
+    simple_returns = np.expm1(np.clip(log_returns, -20.0, 20.0)) * 100.0
+    quantiles = np.quantile(price, [0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95])
+    return {
+        "probability_up": round(float(np.mean(simple_returns > 0.0)), 6),
+        "probability_down": round(float(np.mean(simple_returns < 0.0)), 6),
+        "probability_gain_at_least_5pct": round(float(np.mean(simple_returns >= 5.0)), 6),
+        "probability_gain_at_least_10pct": round(float(np.mean(simple_returns >= 10.0)), 6),
+        "probability_loss_at_least_5pct": round(float(np.mean(simple_returns <= -5.0)), 6),
+        "probability_loss_at_least_10pct": round(float(np.mean(simple_returns <= -10.0)), 6),
+        "expected_return_pct": round(float(np.mean(simple_returns)), 4),
+        "median_return_pct": round(float(np.median(simple_returns)), 4),
+        "price_quantiles_usdt": {
+            key: round(float(value), 6)
+            for key, value in zip(
+                ("p05", "p10", "p25", "p50", "p75", "p90", "p95"),
+                quantiles,
+            )
+        },
+        "simulations": int(log_returns.size),
+        "monte_carlo_standard_error_up_pct": round(
+            math.sqrt(
+                max(0.0, float(np.mean(simple_returns > 0.0))
+                    * (1.0 - float(np.mean(simple_returns > 0.0))))
+                / max(1, log_returns.size)
+            ) * 100.0,
+            3,
+        ),
+    }
+
+
+def classify_wyckoff_context(candles: pd.DataFrame) -> dict[str, Any]:
+    """Heuristic Wyckoff-style context; labels are not objective ground truth."""
+    if len(candles) < 60:
+        return {
+            "label": "insufficient_history",
+            "confidence_pct": None,
+            "evidence": ["Cần ít nhất 60 nến."],
+            "role": "qualitative_context_only",
+        }
+    frame = candles.tail(80).copy()
+    close = pd.to_numeric(frame["close"], errors="coerce").to_numpy(dtype=float)
+    high = pd.to_numeric(frame["high"], errors="coerce").to_numpy(dtype=float)
+    low = pd.to_numeric(frame["low"], errors="coerce").to_numpy(dtype=float)
+    volume = (
+        pd.to_numeric(frame["volume"], errors="coerce").to_numpy(dtype=float)
+        if "volume" in frame else np.ones(len(frame), dtype=float)
+    )
+    support = float(np.min(low[-60:-5]))
+    resistance = float(np.max(high[-60:-5]))
+    latest_close = float(close[-1])
+    latest_low = float(low[-1])
+    latest_high = float(high[-1])
+    range_width = max(resistance - support, 1e-12)
+    range_position = (latest_close - support) / range_width
+    trend_20 = latest_close / max(float(close[-21]), 1e-12) - 1.0
+    recent_volume = float(np.nanmean(volume[-5:]))
+    prior_volume = float(np.nanmean(volume[-30:-5]))
+    volume_ratio = recent_volume / max(prior_volume, 1e-12)
+    spring = latest_low < support * 0.998 and latest_close > support
+    upthrust = latest_high > resistance * 1.002 and latest_close < resistance
+    evidence: list[str] = [
+        f"Vị trí giá trong biên 55 nến: {range_position:.2f}",
+        f"Biến động giá 20 nến: {trend_20 * 100:.2f}%",
+        f"Volume 5 nến / 25 nến trước: {volume_ratio:.2f}x",
+    ]
+    if spring:
+        label, confidence = "possible_spring_accumulation", 62.0
+        evidence.append("Có râu nến xuyên hỗ trợ rồi đóng cửa trở lại phía trên.")
+    elif upthrust:
+        label, confidence = "possible_upthrust_distribution", 62.0
+        evidence.append("Có nến xuyên kháng cự rồi đóng cửa trở lại phía dưới.")
+    elif range_position <= 0.25 and trend_20 < -0.03 and volume_ratio > 1.15:
+        label, confidence = "possible_accumulation_watch", 52.0
+        evidence.append("Giá nằm gần đáy biên sau nhịp giảm; volume tăng có thể là hấp thụ hoặc bán tháo.")
+    elif range_position >= 0.75 and trend_20 > 0.03 and volume_ratio > 1.15:
+        label, confidence = "possible_distribution_watch", 52.0
+        evidence.append("Giá nằm gần đỉnh biên sau nhịp tăng; volume tăng cần được xác nhận.")
+    elif trend_20 > 0.04:
+        label, confidence = "markup_like_trend", 45.0
+    elif trend_20 < -0.04:
+        label, confidence = "markdown_like_trend", 45.0
+    else:
+        label, confidence = "trading_range_or_transition", 35.0
+    return {
+        "label": label,
+        "confidence_pct": confidence,
+        "support_estimate": round(support, 6),
+        "resistance_estimate": round(resistance, 6),
+        "range_position_0_to_1": round(float(range_position), 4),
+        "volume_ratio": round(float(volume_ratio), 4),
+        "evidence": evidence,
+        "role": "qualitative_context_only",
+        "warning": (
+            "Wyckoff là khung diễn giải giá-volume; nhãn có thể đổi khi có nến mới, "
+            "không được xem là xác suất đã hiệu chuẩn."
+        ),
+    }
+
+
+def benner_cycle_context(year: int | None = None) -> dict[str, Any]:
+    """Expose the commonly circulated Benner calendar extension as a weak annotation."""
+    from datetime import datetime, timezone
+
+    selected_year = year or datetime.now(timezone.utc).year
+    panic_years = {2019, 2035, 2053}
+    high_price_years = {2016, 2026, 2034, 2043, 2053}
+    hard_times_years = {2023, 2032, 2039, 2050, 2059}
+    labels = []
+    if selected_year in panic_years:
+        labels.append("panic_cycle_annotation")
+    if selected_year in high_price_years:
+        labels.append("high_price_sell_timing_annotation")
+    if selected_year in hard_times_years:
+        labels.append("hard_times_low_price_annotation")
+    return {
+        "year": selected_year,
+        "labels": labels or ["no_listed_marker_for_year"],
+        "role": "historical_calendar_context_only",
+        "model_weight_in_engine_probability": 0.0,
+        "warning": (
+            "Bản mở rộng lưu hành của sơ đồ Benner có nhiều cách ghi năm; "
+            "đây là chu kỳ hàng hóa/kinh tế Mỹ thế kỷ 19, chưa được kiểm chứng "
+            "cho BTC/ETH/SOL. Không cộng điểm hoặc ép xác suất theo năm."
+        ),
+    }
+
+
+def forecast_from_candles(
+    candles: pd.DataFrame,
+    instrument: str,
+    bar: str,
+    *,
+    simulations: int = 6000,
+    seed: int = 20261127,
+) -> dict[str, Any]:
+    """Run an uncalibrated, three-model Monte Carlo scenario ensemble."""
+    pair = instrument.upper()
+    if pair not in ALLOWED_INSTRUMENTS:
+        raise ValueError(f"Tài sản chưa được hỗ trợ: {pair}")
+    timeframe = bar.upper()
+    if timeframe not in BARS_PER_DAY:
+        raise ValueError("Khung nến chỉ nhận 1H, 4H hoặc 1D.")
+    if not 1000 <= simulations <= 50000:
+        raise ValueError("simulations phải nằm trong khoảng 1.000 đến 50.000.")
+    required = {"close", "high", "low"}
+    missing = required - set(candles.columns)
+    if missing:
+        raise ValueError(f"Thiếu cột dữ liệu nến: {sorted(missing)}")
+    close = pd.to_numeric(candles["close"], errors="coerce").to_numpy(dtype=float)
+    close = close[np.isfinite(close) & (close > 0)]
+    if close.size < 60:
+        raise ValueError("Cần ít nhất 60 nến giá hợp lệ.")
+    log_returns = np.diff(np.log(close))
+    log_returns = log_returns[np.isfinite(log_returns)]
+    if log_returns.size < 40:
+        raise ValueError("Cần tối thiểu 40 suất sinh lợi lịch sử.")
+    current_price = float(close[-1])
+    block_length = max(2, min(20, int(round(math.sqrt(log_returns.size) / 2.0))))
+    bars_per_day = BARS_PER_DAY[timeframe]
+    rng = np.random.default_rng(seed)
+    horizon_results: dict[str, Any] = {}
+
+    for days in DEFAULT_HORIZONS_DAYS:
+        horizon_bars = days * bars_per_day
+        model_draws: dict[str, np.ndarray] = {}
+        counts = {
+            "block_bootstrap": int(simulations * MODEL_WEIGHTS["block_bootstrap"]),
+            "student_t": int(simulations * MODEL_WEIGHTS["student_t"]),
+        }
+        counts["gaussian"] = simulations - counts["block_bootstrap"] - counts["student_t"]
+        for model, count in counts.items():
+            model_draws[model] = _sample_model_terminal_returns(
+                log_returns,
+                horizon_bars=horizon_bars,
+                simulations=count,
+                model=model,
+                rng=rng,
+                block_length=block_length,
+            )
+        ensemble = np.concatenate([
+            model_draws["block_bootstrap"],
+            model_draws["student_t"],
+            model_draws["gaussian"],
+        ])
+        horizon_results[f"{days}d"] = {
+            "horizon_days": days,
+            "horizon_bars": horizon_bars,
+            "ensemble": _distribution_summary(ensemble, current_price),
+            "models": {
+                model: _distribution_summary(draws, current_price)
+                for model, draws in model_draws.items()
+            },
+            "ensemble_weights": MODEL_WEIGHTS,
+        }
+
+    factors = add_quant_factors(candles)
+    snapshot = factor_snapshot(factors, pair)
+    rust_context: dict[str, Any] | None = None
+    if len(candles) >= 60:
+        try:
+            brain = evaluate_portfolio_brain(candles, available_cash=100.0)
+            quant = brain.get("quant", {})
+            rust_context = {
+                "engine": "rust",
+                "model_version": quant.get("version"),
+                "score": quant.get("composite_score"),
+                "action": quant.get("action"),
+                "regime": quant.get("regime"),
+                "internal_confidence_pct": quant.get("confidence_pct"),
+                "risk_gate": quant.get("risk_gate"),
+                "role": "independent_technical_context_not_probability",
+            }
+        except Exception as exc:
+            rust_context = {"engine": "rust", "error": str(exc)}
+
+    return {
+        "schema_version": 1,
+        "instrument": pair,
+        "bar": timeframe,
+        "as_of": str(candles.iloc[-1].get("timestamp")),
+        "current_price": current_price,
+        "history_candles": int(len(candles)),
+        "history_returns": int(log_returns.size),
+        "simulations_per_horizon": simulations,
+        "models": MODEL_WEIGHTS,
+        "block_length_bars": block_length,
+        "horizons": horizon_results,
+        "quant_factors": snapshot,
+        "rust_quant_context": rust_context,
+        "wyckoff_context": classify_wyckoff_context(candles),
+        "benner_context": benner_cycle_context(),
+        "calibration": {
+            "status": "NOT_CALIBRATED",
+            "real_world_accuracy": None,
+            "note": (
+                "Tần suất mô phỏng là xác suất thô có điều kiện theo mô hình, "
+                "không phải xác suất thực tế đã được chứng minh. Sai số Monte Carlo "
+                "chỉ đo nhiễu lấy mẫu mô phỏng, không đo sai số mô hình."
+            ),
+        },
+        "limitations": [
+            "Không thể liệt kê tất cả mọi đường đi giá; engine lấy mẫu một tập kịch bản hữu hạn.",
+            "Kết quả phụ thuộc dữ liệu đầu vào, khung nến, giả định phân phối và seed.",
+            "Các tài sản crypto có đuôi dày, thay đổi chế độ và cú sốc ngoài mẫu.",
+            "Wyckoff và Benner chỉ là bối cảnh; Benner không được dùng để tăng xác suất.",
+            "Không phải dự báo chắc chắn, không phải lệnh mua/bán.",
+        ],
+    }
+
+
+def forecast_asset(
+    instrument: str,
+    *,
+    bar: str | None = None,
+    candle_limit: int | None = None,
+    simulations: int = 6000,
+    include_prediction_markets: bool = True,
+) -> dict[str, Any]:
+    """Fetch OKX candles and create one asset forecast plus public market context."""
+    pair = instrument.upper()
+    if pair not in ALLOWED_INSTRUMENTS:
+        raise ValueError(f"Tài sản chưa được hỗ trợ: {pair}")
+    settings = load_settings()
+    effective_bar = (bar or settings.bar).upper()
+    limit = candle_limit or settings.candle_limit
+    if not 100 <= limit <= 300:
+        raise ValueError("forecast cần từ 100 đến 300 nến đã đóng.")
+    client = OKXPublicClient(settings.base_url)
+    candles = client.get_candles(pair, effective_bar, limit, closed_only=True)
+    if len(candles) < 100:
+        raise RuntimeError(f"{pair}: chỉ có {len(candles)} nến đã đóng; cần ít nhất 100.")
+    result = forecast_from_candles(
+        candles, pair, effective_bar, simulations=simulations
+    )
+    if include_prediction_markets:
+        try:
+            from .prediction_markets import fetch_prediction_market_context
+            result["prediction_markets"] = fetch_prediction_market_context(pair.split("-")[0])
+        except Exception as exc:
+            result["prediction_markets"] = {"status": "unavailable", "error": str(exc)}
+    return result
+
+
+def forecast_all_assets(
+    *,
+    bar: str | None = None,
+    candle_limit: int | None = None,
+    simulations: int = 6000,
+) -> dict[str, Any]:
+    reports = []
+    errors = []
+    for instrument in ALLOWED_INSTRUMENTS:
+        try:
+            reports.append(forecast_asset(
+                instrument, bar=bar, candle_limit=candle_limit,
+                simulations=simulations, include_prediction_markets=True
+            ))
+        except Exception as exc:
+            errors.append({"instrument": instrument, "error": str(exc)})
+    return {
+        "schema_version": 1,
+        "assets": reports,
+        "errors": errors,
+        "note": "BTC/ETH/SOL được mô phỏng riêng; đây không phải mô hình tương quan danh mục.",
+    }

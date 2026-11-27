@@ -32,7 +32,7 @@ def calculate_dca_plan(
     budget_usdt: float,
     *,
     bar: str = "4H",
-    candle_limit: int = 300,
+    candle_limit: int | None = None,
     fee_rate: float | None = None,
     min_order_usdt: float = 10.0,
     max_levels: int = 12,
@@ -42,8 +42,8 @@ def calculate_dca_plan(
     bar = bar.upper()
     if bar not in {"1H", "4H", "1D"}:
         raise ValueError("Khung nến DCA chỉ nhận 1H, 4H hoặc 1D.")
-    if not 60 <= candle_limit <= 300:
-        raise ValueError("DCA cần từ 60 đến 300 nến đã đóng.")
+    if candle_limit is not None and not 60 <= candle_limit <= 100000:
+        raise ValueError("DCA cần từ 60 đến 100.000 nến, hoặc bỏ trống để lấy toàn bộ lịch sử.")
     for value, label in (
         (average_entry_price, "Giá vốn bình quân"),
         (current_quantity, "Số lượng đang nắm giữ"),
@@ -61,7 +61,9 @@ def calculate_dca_plan(
         raise ValueError("Phí giao dịch phải nằm trong khoảng [0, 0.1).")
 
     client = OKXPublicClient(settings.base_url)
-    candles = client.get_candles(pair, bar, candle_limit, closed_only=True)
+    candles = client.get_history_candles(
+        pair, bar, limit=candle_limit, closed_only=True
+    )
     if len(candles) < 60:
         raise RuntimeError(
             f"OKX chỉ trả về {len(candles)} nến đã đóng; cần ít nhất 60 nến."
@@ -83,6 +85,14 @@ def calculate_dca_plan(
     result["instrument"] = pair
     result["bar"] = bar
     result["last_candle_utc"] = str(candles.iloc[-1]["timestamp"])
+    result["history_collection"] = {
+        "mode": candles.attrs.get("history_mode", "unknown"),
+        "history_complete": candles.attrs.get("history_complete"),
+        "safety_cap_reached": candles.attrs.get("history_safety_cap_reached", False),
+        "rows": len(candles),
+        "oldest_candle": str(candles.iloc[0]["timestamp"]),
+        "newest_candle": str(candles.iloc[-1]["timestamp"]),
+    }
     result["fee_rate"] = effective_fee
     result["note"] = (
         "Các tầng giá được tính từ nến đã đóng, ATR14, EMA20/50 và các vùng đáy cục bộ. "

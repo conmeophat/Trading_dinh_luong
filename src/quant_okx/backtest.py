@@ -37,6 +37,9 @@ class BacktestResult:
     mean_daily_return_pct: float | None
     best_daily_return_pct: float | None
     worst_daily_return_pct: float | None
+    daily_volatility_pct: float | None
+    annualized_sharpe_ratio: float | None
+    annualized_sortino_ratio: float | None
     max_drawdown_pct: float
     engine: str = "rust"
     engine_version: str = "unknown"

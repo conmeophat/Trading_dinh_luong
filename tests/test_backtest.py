@@ -120,3 +120,23 @@ def test_no_trade_is_forced_to_meet_daily_target():
 def test_engine_rejects_invalid_profit_floor():
     with pytest.raises(ValueError):
         analyze_with_rust(make_candles(), min_net_profit_pct=1.49)
+
+
+
+def test_native_report_contains_multi_factor_model_diagnostics():
+    report = analyze_with_rust(make_candles(260), initial_cash=250.0)
+    signal = report["signal"]
+    model = signal["quant_model"]
+
+    assert model["version"] == "multi_factor_v1"
+    assert -100 <= model["composite_score"] <= 100
+    assert 0 <= model["confidence_pct"] <= 100
+    assert model["regime"] in {
+        "bull_trend", "bear_trend", "range_or_transition",
+        "high_volatility", "warming_up_or_range",
+    }
+    assert set(model["factors"]) == {
+        "trend", "momentum", "trend_strength", "volume_flow",
+        "volatility_regime", "market_structure",
+    }
+    assert signal["action"] in {"BUY", "SELL", "HOLD"}

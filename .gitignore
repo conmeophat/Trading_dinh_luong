@@ -29,3 +29,6 @@ Thumbs.db
 *.dll
 *.pyd
 *.so
+
+# Local AI news assessments (never commit personal research history)
+/data/news_assessments.jsonl

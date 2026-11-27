@@ -1025,7 +1025,7 @@ fn plan_dca(candles: Vec<Candle>, config: DcaConfig) -> Result<DcaPlanOutput, St
         });
 
         let (candidate, source) = if let Some(level) = support {
-            (**level, "recent_swing_low".to_string())
+            (*level, "recent_swing_low".to_string())
         } else {
             (fallback, "ATR_volatility_ladder".to_string())
         };

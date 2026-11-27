@@ -154,6 +154,21 @@ def test_backtest_reports_marked_to_market_sharpe_sortino_and_volatility_fields(
         assert abs(metrics["annualized_sharpe_ratio"]) < 1e9
 
 
+def test_daily_target_escalates_after_each_miss_and_reports_weekly_goal():
+    report = analyze_with_rust(make_candles(120), initial_cash=1000.0)
+    metrics = report["backtest"]
+
+    daily = metrics["daily_performance"]
+    assert len(daily) >= 4
+    assert [item["daily_target_pct"] for item in daily[:4]] == pytest.approx([
+        1.5, 2.0, 2.5, 3.0
+    ])
+    assert all(item["target_met"] is False for item in daily[:4])
+    assert metrics["weekly_return_target_pct"] == 20.0
+    assert metrics["report_timezone"] == "Asia/Ho_Chi_Minh"
+    assert metrics["assumed_additional_latency_ms"] == 0
+
+
 def test_rust_backtest_serializes_trade_timestamps_in_vietnam_timezone():
     serialized = _serialize_candles(make_candles(2))
     import json

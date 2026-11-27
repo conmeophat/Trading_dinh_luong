@@ -197,3 +197,68 @@ Xem tại: [GitHub Actions](https://github.com/conmeophat/Trading_dinh_luong/act
 - [PyO3](https://pyo3.rs/)
 - [Maturin](https://www.maturin.rs/)
 - [Rust installation](https://rust-lang.org/install)
+
+
+## AI News & Market Intelligence (BTC / ETH / SOL)
+
+Mô-đun này hỗ trợ quy trình **ChatGPT bản web + nhập điểm thủ công**. Nó không hứa hẹn thu thập mọi tin trên Internet và không tự động cập nhật khi bạn không chạy prompt. AI phải ghi nguồn, thời điểm sự kiện, dữ liệu thiếu và mức độ xác minh.
+
+### Quy trình trên Windows PowerShell
+
+1. Tạo prompt theo mốc thời gian và lần đánh giá gần nhất:
+
+\`\`\`powershell
+python -m quant_okx.cli --news-prompt > .\news_prompt.txt
+notepad .\news_prompt.txt
+\`\`\`
+
+2. Sao chép toàn bộ nội dung trong \`news_prompt.txt\`, dán vào ChatGPT bản web có bật tìm kiếm Internet. Chờ AI hoàn thành nghiên cứu và sao chép **khối máy đọc ở cuối báo cáo** vào tệp \`ai_news_result.txt\`.
+
+\`\`\`powershell
+notepad .\ai_news_result.txt
+\`\`\`
+
+3. Nhập kết quả và lưu vào lịch sử cục bộ:
+
+\`\`\`powershell
+python -m quant_okx.cli --import-news-score .\ai_news_result.txt
+\`\`\`
+
+4. Chạy phân tích định lượng bình thường. Báo cáo mỗi tài sản sẽ có thêm trường \`news_intelligence\`:
+
+\`\`\`powershell
+python -m quant_okx.cli --bar 4H --limit 300 --initial-cash 1000
+\`\`\`
+
+Lịch sử được lưu tại \`data/news_assessments.jsonl\` (đã đưa vào \`.gitignore\`, không đẩy kết quả nghiên cứu cá nhân lên GitHub). Lần chạy prompt tiếp theo sẽ bắt đầu từ \`AS_OF\` của lần đánh giá trước. Lần đầu tiên sẽ rà soát tối thiểu 72 giờ gần nhất.
+
+### Mô hình chấm điểm
+
+Có 9 nhóm với trọng số cố định: vĩ mô 15%, ETF/tổ chức 15%, cá voi/on-chain 15%, spot 10%, phái sinh 10%, tâm lý 10%, pháp lý/địa chính trị 10%, nội tại mạng lưới 10%, thị trường liên quan 5%.
+
+Mỗi nhóm có điểm từ -100 đến +100. Prompt yêu cầu AI xuất 27 điểm thành phần (9 nhóm x 3 tài sản), cùng 3 điểm tổng, độ tin cậy, độ bao phủ, thời điểm đánh giá và số sự kiện chưa xác minh. Khi đủ 9 điểm thành phần cho một tài sản, Python tự tính lại điểm có trọng số; nếu tổng AI báo cáo lệch hơn 3 điểm, báo cáo sẽ đánh dấu \`integrity_warning\` và không xem điểm đó là dữ liệu đủ điều kiện.
+
+### Kiểm tra độ mới và chất lượng
+
+Mặc định điểm tin tức chỉ được đánh dấu \`fresh\` khi:
+- \`AS_OF\` có múi giờ và không quá 6 giờ.
+- Độ tin cậy của tài sản ít nhất 60/100.
+- Tỷ lệ bao phủ ít nhất 60%.
+- Không có chênh lệch lớn giữa tổng AI báo cáo và tổng hệ thống tự tính.
+
+Điểm thiếu metadata vẫn được lưu để tham khảo nhưng sẽ có trạng thái như \`unverified_timestamp\` hoặc \`incomplete_metadata\`. Tuổi tối đa có thể thay đổi bằng \`--news-max-age-hours 3\`.
+
+Nếu chỉ dán ba dòng \`BTC=...\`, \`ETH=...\`, \`SOL=...\`, hệ thống vẫn lưu được điểm nhưng đánh dấu là chưa xác minh thời điểm/độ bao phủ. Khuyến nghị dán toàn bộ khối máy đọc do prompt tạo ra.
+
+### Giới hạn tích hợp có chủ đích
+
+- Điểm AI được đưa vào báo cáo dưới \`news_intelligence\` và gắn với BTC/ETH/SOL.
+- **Điểm này chưa được dùng để thay đổi BUY/SELL/HOLD, sizing, điều kiện chốt lời hoặc bất kỳ lệnh nào trong Rust.** Đây là lớp bối cảnh nghiên cứu để bạn kiểm tra trước; không có cơ chế tự động thực thi lệnh.
+- ChatGPT bản web không chạy nền 24/7. Quy trình này cần người dùng tạo prompt, dán vào AI và nhập kết quả. Tự động hóa thực sự cần một nhà cung cấp AI/API, lịch chạy máy chủ và cơ chế kiểm soát chi phí riêng.
+- Không AI nào có thể đảm bảo không bỏ sót mọi tin tức. Hệ thống ghi nhận phạm vi, nguồn và dữ liệu không truy cập được để tránh tạo cảm giác bao phủ tuyệt đối.
+
+### Kiểm thử mô-đun tin tức
+
+\`\`\`powershell
+python -m pytest tests/test_news_intelligence.py -q
+\`\`\`

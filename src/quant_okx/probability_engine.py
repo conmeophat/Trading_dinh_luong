@@ -394,3 +394,67 @@ def forecast_all_assets(
         "errors": errors,
         "note": "BTC/ETH/SOL được mô phỏng riêng; đây không phải mô hình tương quan danh mục.",
     }
+
+
+def format_probability_forecast(report: dict[str, Any]) -> str:
+    """Render one or many forecast reports for Telegram/terminal."""
+    assets = report.get("assets") if isinstance(report.get("assets"), list) else [report]
+    lines = [
+        "🧮 QUANT PROBABILITY ENGINE — KỊCH BẢN THỐNG KÊ",
+        "Xác suất dưới đây là tần suất mô phỏng thô, chưa hiệu chuẩn.",
+        "",
+    ]
+    for item in assets:
+        if not isinstance(item, dict) or "instrument" not in item:
+            continue
+        asset = item["instrument"].split("-")[0]
+        lines.extend([
+            f"{asset} | {item.get('bar')} | Giá tham chiếu: {item.get('current_price'):,.4f} USDT",
+            f"Nến lịch sử: {item.get('history_candles')} | Mô phỏng/hạn: {item.get('simulations_per_horizon'):,}",
+        ])
+        for horizon, value in item.get("horizons", {}).items():
+            summary = value["ensemble"]
+            q = summary["price_quantiles_usdt"]
+            lines.append(
+                f"  {horizon}: P(tăng) {summary['probability_up'] * 100:.1f}%"
+                f" | P(giảm) {summary['probability_down'] * 100:.1f}%"
+            )
+            lines.append(
+                f"    P(lãi >=5%) {summary['probability_gain_at_least_5pct'] * 100:.1f}%"
+                f" | P(lỗ >=5%) {summary['probability_loss_at_least_5pct'] * 100:.1f}%"
+            )
+            lines.append(
+                f"    Dải giá mô phỏng P10/P50/P90: {q['p10']:,.4f}"
+                f" / {q['p50']:,.4f} / {q['p90']:,.4f} USDT"
+            )
+        rust = item.get("rust_quant_context") or {}
+        wyckoff = item.get("wyckoff_context") or {}
+        lines.extend([
+            f"  Rust Quant: {rust.get('action', 'N/A')} | điểm {rust.get('score', 'N/A')}"
+            f" | regime {rust.get('regime', 'N/A')}",
+            f"  Wyckoff heuristic: {wyckoff.get('label', 'N/A')}"
+            f" | độ mạnh quy tắc {wyckoff.get('confidence_pct', 'N/A')}",
+            f"  Benner: {', '.join(item.get('benner_context', {}).get('labels', [])) or 'không có'}"
+            " (trọng số xác suất = 0%)",
+        ])
+        market_context = item.get("prediction_markets") or {}
+        for source, source_data in market_context.get("sources", {}).items():
+            markets = source_data.get("markets", []) if isinstance(source_data, dict) else []
+            lines.append(f"  {source}: {len(markets)} thị trường phù hợp tìm thấy")
+            for market in markets[:3]:
+                lines.append(
+                    f"    YES {market.get('yes_probability', 0) * 100:.1f}%"
+                    f" | {str(market.get('question', ''))[:120]}"
+                )
+        lines.append("")
+    if report.get("errors"):
+        lines.append("LỖI DỮ LIỆU:")
+        for error in report["errors"]:
+            lines.append(f"  {error['instrument']}: {error['error']}")
+    lines.extend([
+        "Lưu ý: P(tăng) nghĩa là giá cuối kỳ cao hơn giá tại AS_OF; không phải xác suất khớp lệnh hoặc có lãi sau phí.",
+        "Sai số Monte Carlo chỉ phản ánh số lần lấy mẫu, không phản ánh sai số mô hình hay cú sốc ngoài dự kiến.",
+        "Không cộng điểm Wyckoff/Benner hoặc thị trường prediction vào P(tăng) khi câu hỏi/hạn thanh toán không tương đương.",
+        "Không có xác suất/độ chính xác 100% được bảo đảm.",
+    ])
+    return "\n".join(lines)

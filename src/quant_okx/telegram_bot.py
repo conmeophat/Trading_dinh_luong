@@ -759,6 +759,7 @@ class TelegramQuantBot:
                 + format_portfolio_summary(self.portfolio_store.summary()),
                 reply_markup=self._portfolio_keyboard(),
             )
+            self._run_account_recommendations(chat_id)
             return
 
     def _handle_callback_query(self, update: dict[str, Any]) -> None:
@@ -812,6 +813,7 @@ class TelegramQuantBot:
                 + format_portfolio_summary(self.portfolio_store.summary()),
                 reply_markup=self._portfolio_keyboard(),
             )
+            self._run_account_recommendations(chat_id)
         elif action.startswith("p2p:cancel:"):
             flow = self.pending_flows.get(user_id)
             flow_id = action.rsplit(":", 1)[-1]

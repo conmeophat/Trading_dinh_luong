@@ -312,8 +312,6 @@ fn calculate_indicators(highs: &[f64], lows: &[f64], closes: &[f64]) -> Indicato
 
 #[derive(Debug, Clone)]
 struct AdvancedIndicators {
-    ema_12: Vec<Option<f64>>,
-    ema_26: Vec<Option<f64>>,
     ema_200: Vec<Option<f64>>,
     macd_hist: Vec<Option<f64>>,
     adx14: Vec<Option<f64>>,
@@ -510,7 +508,7 @@ fn calculate_advanced_indicators(
     }
 
     AdvancedIndicators {
-        ema_12, ema_26, ema_200, macd_hist, adx14, plus_di14, minus_di14,
+        ema_200, macd_hist, adx14, plus_di14, minus_di14,
         volume_ratio20, obv_flow20, bb_position20, structure_score20,
     }
 }
@@ -1364,7 +1362,7 @@ fn plan_dca(candles: Vec<Candle>, config: DcaConfig) -> Result<DcaPlanOutput, St
         return Err(format!("Ngân sách DCA phải ít nhất bằng lệnh tối thiểu {min_order} USDT."));
     }
 
-    let (opens, highs, lows, closes) = parse_candles(&candles)?;
+    let (_opens, highs, lows, closes) = parse_candles(&candles)?;
     let indicators = calculate_indicators(&highs, &lows, &closes);
     let last_index = closes.len() - 1;
     let current = dec_from_f64(closes[last_index], "current_close")?;
@@ -1834,11 +1832,19 @@ mod tests {
 
     #[test]
     fn flat_market_does_not_create_a_directional_entry() {
-        let candles = model_test_candles(260, 0.0, 0.003);
+        let candles: Vec<Candle> = (0..260).map(|i| Candle {
+            timestamp: format!("2026-01-{:02}T00:00:00Z", (i % 28) + 1),
+            open: "100".to_string(),
+            high: "100.3".to_string(),
+            low: "99.7".to_string(),
+            close: "100".to_string(),
+            volume: Some("1000".to_string()),
+        }).collect();
         let model = evaluate_test_model(&candles, false);
 
         assert_eq!(model.action, "HOLD");
-        assert!(model.composite_score.abs() < 35.0);
+        assert!(model.composite_score.abs() < 10.0);
+        assert_eq!(model.regime, "range_or_transition");
     }
 
 }

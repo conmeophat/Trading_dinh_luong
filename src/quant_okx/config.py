@@ -22,6 +22,9 @@ class Settings:
     atr_sizing_multiple: float = 2.0
     min_net_profit_pct: float = 1.5
     daily_return_target_pct: float = 1.5
+    daily_return_target_step_pct: float = 0.5
+    weekly_return_target_pct: float = 20.0
+    assumed_additional_latency_ms: int = 0
 
     def validate(self) -> None:
         if not self.base_url.startswith("https://"):
@@ -49,6 +52,12 @@ class Settings:
             raise ValueError("MIN_NET_PROFIT_PCT không được thấp hơn 1.5%.")
         if self.daily_return_target_pct < 1.5:
             raise ValueError("DAILY_RETURN_TARGET_PCT không được thấp hơn 1.5%.")
+        if not 0 <= self.daily_return_target_step_pct <= 10:
+            raise ValueError("DAILY_RETURN_TARGET_STEP_PCT phải trong khoảng [0, 10].")
+        if not 0 < self.weekly_return_target_pct <= 100:
+            raise ValueError("WEEKLY_RETURN_TARGET_PCT phải trong khoảng (0, 100].")
+        if not 0 <= self.assumed_additional_latency_ms <= 60000:
+            raise ValueError("ASSUMED_ADDITIONAL_LATENCY_MS phải trong khoảng 0–60000.")
 
 
 def load_settings() -> Settings:
@@ -69,6 +78,9 @@ def load_settings() -> Settings:
         atr_sizing_multiple=float(os.getenv("ATR_SIZING_MULTIPLE", "2.0")),
         min_net_profit_pct=float(os.getenv("MIN_NET_PROFIT_PCT", "1.5")),
         daily_return_target_pct=float(os.getenv("DAILY_RETURN_TARGET_PCT", "1.5")),
+        daily_return_target_step_pct=float(os.getenv("DAILY_RETURN_TARGET_STEP_PCT", "0.5")),
+        weekly_return_target_pct=float(os.getenv("WEEKLY_RETURN_TARGET_PCT", "20")),
+        assumed_additional_latency_ms=int(os.getenv("ASSUMED_ADDITIONAL_LATENCY_MS", "0")),
     )
     settings.validate()
     return settings

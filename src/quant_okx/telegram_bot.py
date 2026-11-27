@@ -110,6 +110,8 @@ def parse_dca_arguments(argument: str) -> tuple[str, float, float, float]:
 def parse_brain_arguments(argument: str) -> tuple[str, float, float | None, float | None, float]:
     """Parse /brain ASSET CASH [AVERAGE_ENTRY CURRENT_QUANTITY DCA_BUDGET]."""
     parts = argument.split()
+    if parts and (parts[0].lower() == "/brain" or parts[0].lower().startswith("/brain@")):
+        parts = parts[1:]
     if len(parts) not in {2, 5}:
         raise ValueError(
             "Cú pháp: /brain BTC TIỀN_MẶT_USDT [GIÁ_VỐN_BQ SỐ_LƯỢNG NGÂN_SÁCH_DCA]\n"

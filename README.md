@@ -348,3 +348,61 @@ Tệp \`Procfile\` khai báo worker process cho nền tảng hỗ trợ Procfile
 - \`/report\` là phân tích/backtest từ dữ liệu lịch sử, không phải trạng thái lệnh đang mở trên tài khoản OKX.
 - Điểm AI là bối cảnh nghiên cứu; không điều khiển BUY/SELL/HOLD hoặc sizing trong Rust.
 - Token Telegram phải được giữ kín. Whitelist user ID giúp ngăn tài khoản khác điều khiển bot.
+
+
+
+## Adaptive Multi-Level DCA — trung bình giá xuống bằng định lượng
+
+DCA được tính bởi Rust core và dùng dữ liệu nến Spot đã đóng của OKX. Đây là **bộ lập kế hoạch nhiều tầng**, không đặt lệnh tự động.
+
+### Telegram command
+
+Cú pháp:
+
+\`\`\`text
+/dca BTC GIÁ_VỐN_BÌNH_QUÂN SỐ_LƯỢNG_ĐANG_NẮM NGÂN_SÁCH_DCA_USDT
+\`\`\`
+
+Ví dụ minh họa:
+
+\`\`\`text
+/dca BTC 95000 0.002 150
+/dca ETH 3200 0.5 200
+/dca SOL 180 3 120
+\`\`\`
+
+Ý nghĩa tham số:
+- Tài sản: chỉ BTC, ETH hoặc SOL.
+- Giá vốn bình quân: giá vốn của vị thế hiện tại, nên nhập giá đã tính phí mua.
+- Số lượng đang nắm giữ: số BTC/ETH/SOL thực tế.
+- Ngân sách DCA: tổng USDT tối đa bạn dự định dùng thêm cho riêng kế hoạch này.
+
+Bot tự lấy tối đa 300 nến đã đóng theo khung cấu hình \`TELEGRAM_BAR\` (mặc định 4H), sau đó gửi dữ liệu sang Rust.
+
+### Cách Rust tạo các tầng mua
+
+- Tính ATR14 và tỷ lệ ATR so với giá thị trường; biến động cao hơn tạo khoảng cách giữa các tầng rộng hơn.
+- Dùng EMA20/EMA50 để xác định xu hướng và phát hiện vùng đáy cục bộ trong lịch sử gần đây.
+- Kết hợp vùng đáy cục bộ với thang giá ATR; mỗi tầng phải thấp hơn giá tham chiếu hiện tại và giá vốn đang nắm giữ.
+- Số tầng được tính theo độ sâu biến động, khoảng cách ATR, ngân sách, giá trị lệnh tối thiểu và giới hạn kỹ thuật tối đa 20 tầng. Mặc định tối đa 12 tầng; đây là giới hạn bảo vệ, không phải số tầng cố định.
+- Phân bổ ngân sách theo hướng các tầng thấp hơn có tỷ trọng cao hơn, nhưng không dùng Martingale nhân đôi vô hạn. Mỗi tầng phải đáp ứng mức lệnh tối thiểu đã cấu hình (mặc định mô hình 10 USDT).
+- Tính lượng mua ước tính sau phí và giá vốn bình quân giả định sau từng lần khớp cũng như sau tất cả tầng.
+
+### Cổng kiểm soát rủi ro
+
+Kế hoạch có thể được gắn trạng thái chờ:
+- \`WAIT_FOR_TREND_STABILIZATION\`: giá nằm dưới EMA50 và EMA20 thấp hơn EMA50.
+- \`WAIT_FOR_VOLATILITY_COOLDOWN\`: ATR14 lớn hơn hoặc bằng 6% giá.
+- \`WAIT_FOR_RSI_RECOVERY\`: RSI14 không quá 25.
+- \`MANUAL_REVIEW_ONLY\`: không kích hoạt các cổng chờ trên, nhưng vẫn cần người dùng tự kiểm tra trước khi hành động.
+
+Ngay cả khi trạng thái là \`MANUAL_REVIEW_ONLY\`, các mức giá vẫn chỉ là đề xuất để xem xét, không phải xác nhận mua.
+
+### Giới hạn quan trọng
+
+- Số lượng và giá vốn hiện tại do người dùng nhập; bot chưa đọc vị thế riêng tư từ tài khoản OKX.
+- DCA planner chưa gửi lệnh, không có OKX API key và không thể biết trước lệnh limit có được khớp hay không.
+- Kích thước lượng mua chỉ là ước tính. Trước khi đặt lệnh thật cần truy vấn \`tickSz\`, \`lotSz\`, \`minSz\`, giới hạn lệnh, phí tài khoản và thanh khoản thực tế. Hiện chưa làm tròn lượng mua theo metadata từng instrument.
+- DCA làm giảm giá vốn danh nghĩa nếu các lệnh mua thấp hơn giá vốn, nhưng đồng thời tăng vốn phơi nhiễm. Giá tài sản vẫn có thể tiếp tục giảm, và giá vốn bình quân thấp hơn không đảm bảo vị thế có lãi.
+- Không coi việc không bán lỗ là một lớp bảo vệ vốn; vị thế có thể bị khóa vốn và lỗ chưa thực hiện có thể tăng mạnh.
+

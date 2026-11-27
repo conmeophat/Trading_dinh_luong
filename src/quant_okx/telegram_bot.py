@@ -522,13 +522,32 @@ def format_quant_report(report: dict[str, Any]) -> str:
         sortino = _format_number(backtest.get("annualized_sortino_ratio"), 2)
         score = news.get("score")
         score_text = "N/A" if score is None else f"{float(score):+.1f}/100"
+        history = item.get("history_mode", "unknown")
+        first_candle = item.get("first_candle_utc", "N/A")
+        last_candle = item.get("last_candle_utc", "N/A")
+        regime_policy = model.get("regime_policy", "N/A")
+        daily_rows = backtest.get("daily_performance", [])
+        latest_daily = daily_rows[-1] if daily_rows else {}
+        weekly_rows = backtest.get("weekly_performance", [])
+        latest_week = weekly_rows[-1] if weekly_rows else {}
         lines.extend([
             f"{asset} / {item.get('bar', 'N/A')}",
             f"  Tín hiệu Rust: {action}",
             f"  Điểm mô hình: {model_score}/100 | Tin cậy: {confidence}",
-            f"  Regime: {regime}",
+            f"  Regime: {regime} | Chính sách: {regime_policy}",
             f"  Giá đóng cửa: {close} | RSI14: {rsi}",
+            f"  Lịch sử: {item.get('candles', 0)} nến | {history}",
+            f"  Từ nến: {first_candle} đến {last_candle}",
             f"  Backtest: {return_pct} | Max drawdown: {drawdown}",
+            f"  PNL ngày: mục tiêu {_format_number(latest_daily.get('daily_target_pct'), 2, '%')}"
+            f" | thực tế {_format_number(latest_daily.get('realized_return_pct'), 2, '%')}"
+            f" | đạt {'CÓ' if latest_daily.get('target_met') else 'CHƯA'}",
+            f"  PNL tuần: mục tiêu >{backtest.get('weekly_return_target_pct', 20):.2f}%"
+            f" | thực tế {_format_number(latest_week.get('weekly_return_pct'), 2, '%')}"
+            f" | mục tiêu tuần {'ĐẠT' if latest_week.get('target_met') else 'CHƯA ĐẠT'}",
+            f"  Tuần đạt mục tiêu: {backtest.get('weekly_target_weeks_met', 0)}/{backtest.get('weekly_observation_weeks', 0)}",
+            f"  Latency giả lập bổ sung: {backtest.get('assumed_additional_latency_ms', 0)} ms"
+            " (không phải độ trễ mạng/khớp lệnh thực tế)",
             f"  Sharpe (năm hóa): {sharpe} | Sortino (năm hóa): {sortino}",
             f"  AI news: {score_text} | {news.get('status', 'missing')}",
         ])

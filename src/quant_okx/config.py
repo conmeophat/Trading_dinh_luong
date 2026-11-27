@@ -19,7 +19,9 @@ class Settings:
     initial_cash: float = 1000.0
     risk_per_trade: float = 0.005
     max_allocation: float = 0.25
-    stop_atr_multiple: float = 2.0
+    atr_sizing_multiple: float = 2.0
+    min_net_profit_pct: float = 1.5
+    daily_return_target_pct: float = 1.5
 
     def validate(self) -> None:
         if not self.base_url.startswith("https://"):
@@ -41,8 +43,12 @@ class Settings:
             raise ValueError("risk_per_trade phải trong khoảng (0, 0.02].")
         if not 0 < self.max_allocation <= 1:
             raise ValueError("max_allocation phải trong khoảng (0, 1].")
-        if self.stop_atr_multiple <= 0:
-            raise ValueError("stop_atr_multiple phải lớn hơn 0.")
+        if self.atr_sizing_multiple <= 0:
+            raise ValueError("atr_sizing_multiple phải lớn hơn 0.")
+        if self.min_net_profit_pct < 1.5:
+            raise ValueError("MIN_NET_PROFIT_PCT không được thấp hơn 1.5%.")
+        if self.daily_return_target_pct < 1.5:
+            raise ValueError("DAILY_RETURN_TARGET_PCT không được thấp hơn 1.5%.")
 
 
 def load_settings() -> Settings:
@@ -60,6 +66,9 @@ def load_settings() -> Settings:
         initial_cash=float(os.getenv("INITIAL_CASH", "1000")),
         risk_per_trade=float(os.getenv("RISK_PER_TRADE", "0.005")),
         max_allocation=float(os.getenv("MAX_ALLOCATION", "0.25")),
+        atr_sizing_multiple=float(os.getenv("ATR_SIZING_MULTIPLE", "2.0")),
+        min_net_profit_pct=float(os.getenv("MIN_NET_PROFIT_PCT", "1.5")),
+        daily_return_target_pct=float(os.getenv("DAILY_RETURN_TARGET_PCT", "1.5")),
     )
     settings.validate()
     return settings

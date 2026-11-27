@@ -15,6 +15,7 @@ from .event_study import halving_event_study, halving_phase_forward_returns, loa
 from .halving_cycle import add_halving_features, context_for_asset, get_current_halving_context
 from .ai_forecasts import DEFAULT_STORE as DEFAULT_AI_FORECAST_STORE, ai_forecast_consensus, build_three_ai_prompts, import_ai_forecast
 from .probability_engine import forecast_all_assets
+from .forecast_tracking import evaluate_matured_forecasts, record_ai_forecast
 from .news_intelligence import (
     DEFAULT_STORE,
     NewsScoreError,
@@ -45,6 +46,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--history-limit", type=int, default=2500, help="Số nến lịch sử OKX dùng cho forecast (100–5.000).")
     parser.add_argument("--import-ai-forecast", default=None, metavar="FILE|-", help="Nhập JSON dự báo từ một trong ba AI.")
     parser.add_argument("--ai-forecast-consensus", action="store_true", help="Xem dự báo AI đã nhập.")
+    parser.add_argument("--forecast-score", action="store_true", help="Chấm forecast đã đến hạn bằng giá OKX thực tế và Brier score.")
     parser.add_argument("--ai-forecast-store", default=str(DEFAULT_AI_FORECAST_STORE), help="Đường dẫn lịch sử dự báo AI.")
     parser.add_argument(
         "--news-prompt",
@@ -135,10 +137,14 @@ def main() -> None:
     if args.import_ai_forecast is not None:
         pasted = sys.stdin.read() if args.import_ai_forecast == "-" else Path(args.import_ai_forecast).read_text(encoding="utf-8")
         record = import_ai_forecast(pasted, args.ai_forecast_store)
-        print(json.dumps({"status": "imported", "provider": record["provider"], "as_of": record["as_of"], "forecast_count": len(record["forecasts"]), "store": args.ai_forecast_store}, ensure_ascii=False, indent=2))
+        tracking_added = record_ai_forecast(record)
+        print(json.dumps({"status": "imported", "provider": record["provider"], "as_of": record["as_of"], "forecast_count": len(record["forecasts"]), "tracking_records_added": tracking_added, "store": args.ai_forecast_store}, ensure_ascii=False, indent=2))
         return
     if args.ai_forecast_consensus:
         print(json.dumps(ai_forecast_consensus(args.ai_forecast_store), ensure_ascii=False, indent=2))
+        return
+    if args.forecast_score:
+        print(json.dumps(evaluate_matured_forecasts(), ensure_ascii=False, indent=2))
         return
     if _handle_news_commands(args):
         return

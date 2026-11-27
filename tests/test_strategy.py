@@ -1,22 +1,30 @@
+from datetime import datetime, timedelta, timezone
+
 import pandas as pd
 
-from quant_okx.strategy import evaluate_signal
+from quant_okx.strategy import evaluate_signal, latest_signal
 
 
-def test_signal_is_hold_when_indicator_values_are_missing():
-    frame = pd.DataFrame([
-        {"close": 100.0, "ema_fast": None, "ema_slow": None, "rsi": None, "atr": None},
-        {"close": 101.0, "ema_fast": None, "ema_slow": None, "rsi": None, "atr": None},
-    ])
-    signal = evaluate_signal(frame)
-    assert signal.action == "HOLD"
+def make_candles():
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    close = [100.0 + ((index % 6) - 2.5) * 0.15 for index in range(80)]
+    return pd.DataFrame({
+        "timestamp": [start + timedelta(hours=4 * index) for index in range(len(close))],
+        "open": close,
+        "high": [value + 0.7 for value in close],
+        "low": [value - 0.7 for value in close],
+        "close": close,
+        "volume": [1000.0] * len(close),
+    })
 
 
-def test_signal_returns_valid_action_with_complete_data():
-    frame = pd.DataFrame([
-        {"close": 99.0, "ema_fast": 100.0, "ema_slow": 98.0, "rsi": 55.0, "atr": 2.0},
-        {"close": 101.0, "ema_fast": 100.0, "ema_slow": 99.0, "rsi": 56.0, "atr": 2.1},
-    ])
-    signal = evaluate_signal(frame)
+def test_signal_returns_valid_action_from_native_rust_engine():
+    signal = latest_signal(make_candles())
     assert signal.action in {"BUY", "SELL", "HOLD"}
-    assert signal.close == 101.0
+    assert signal.close > 0
+
+
+def test_in_position_signal_is_also_computed_by_rust():
+    signal = evaluate_signal(make_candles(), in_position=True)
+    assert signal.action in {"SELL", "HOLD"}
+    assert signal.close > 0

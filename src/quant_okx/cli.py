@@ -11,10 +11,8 @@ from .backtest import run_backtest
 from .config import load_settings
 from .event_study import halving_event_study, halving_phase_forward_returns, load_ohlcv_csv
 from .halving_cycle import add_halving_features, context_for_asset, get_current_halving_context
-from .indicators import add_indicators
 from .okx_client import OKXPublicClient
 from .quant_factors import add_quant_factors, factor_snapshot
-from .strategy import evaluate_signal
 
 
 def parse_args() -> argparse.Namespace:
@@ -70,9 +68,7 @@ def main() -> None:
             continue
 
         candles_with_cycle = add_halving_features(candles)
-        enriched = add_indicators(candles_with_cycle)
         factors = add_quant_factors(candles, bars_per_year=bars_per_year)
-        signal = evaluate_signal(enriched)
         result = run_backtest(
             candles,
             initial_cash=settings.initial_cash,
@@ -83,7 +79,8 @@ def main() -> None:
             min_net_profit_pct=settings.min_net_profit_pct,
             daily_return_target_pct=settings.daily_return_target_pct,
         )
-        latest = enriched.iloc[-1]
+        signal = result.latest_signal
+        latest = candles_with_cycle.iloc[-1]
         output.append({
             "instrument": instrument,
             "market": "OKX Spot",
@@ -102,11 +99,11 @@ def main() -> None:
             },
             "quant_factors": factor_snapshot(factors, instrument),
             "signal": {
-                "raw_strategy_action": signal.action,
-                "reason": signal.reason,
-                "close": _finite_or_none(signal.close),
-                "rsi": _finite_or_none(signal.rsi),
-                "atr": _finite_or_none(signal.atr),
+                "raw_strategy_action": signal["action"],
+                "reason": signal["reason"],
+                "close": _finite_or_none(signal["close"]),
+                "rsi": _finite_or_none(signal["rsi"]),
+                "atr": _finite_or_none(signal["atr"]),
                 "note": "SELL signals are subject to the strict net-profit exit guard when a position is open.",
             },
             "backtest": {

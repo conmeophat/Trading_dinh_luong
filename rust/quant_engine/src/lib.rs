@@ -780,6 +780,46 @@ fn analyze_candles(candles_json: &str, config_json: &str) -> PyResult<String> {
         .map_err(|err| PyValueError::new_err(format!("Cannot serialize Rust result: {err}")))
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct IndicatorOutput {
+    ema_fast: Option<f64>,
+    ema_slow: Option<f64>,
+    rsi: Option<f64>,
+    atr: Option<f64>,
+}
+
+#[pyfunction]
+fn indicators_json(candles_json: &str) -> PyResult<String> {
+    let candles: Vec<Candle> = serde_json::from_str(candles_json)
+        .map_err(|err| PyValueError::new_err(format!("Invalid candles JSON: {err}")))?;
+    let (_, highs, lows, closes) = parse_candles(&candles).map_err(PyValueError::new_err)?;
+    let indicators = calculate_indicators(&highs, &lows, &closes);
+    let rows: Vec<IndicatorOutput> = (0..candles.len())
+        .map(|i| IndicatorOutput {
+            ema_fast: indicators.ema_fast[i],
+            ema_slow: indicators.ema_slow[i],
+            rsi: indicators.rsi[i],
+            atr: indicators.atr[i],
+        })
+        .collect();
+    serde_json::to_string(&rows)
+        .map_err(|err| PyValueError::new_err(format!("Cannot serialize indicators: {err}")))
+}
+
+#[pyfunction]
+fn evaluate_signal_json(candles_json: &str, in_position: bool) -> PyResult<String> {
+    let candles: Vec<Candle> = serde_json::from_str(candles_json)
+        .map_err(|err| PyValueError::new_err(format!("Invalid candles JSON: {err}")))?;
+    let (_, highs, lows, closes) = parse_candles(&candles).map_err(PyValueError::new_err)?;
+    if closes.len() < 2 {
+        return Err(PyValueError::new_err("Need at least two candles to evaluate a signal."));
+    }
+    let indicators = calculate_indicators(&highs, &lows, &closes);
+    let signal = signal_at(closes.len() - 1, &closes, &indicators, in_position);
+    serde_json::to_string(&signal)
+        .map_err(|err| PyValueError::new_err(format!("Cannot serialize signal: {err}")))
+}
+
 #[pyfunction]
 fn exit_metrics(
     quantity: &str, entry_price: &str, entry_fee: &str, exit_price: &str, fee_rate: &str
@@ -832,6 +872,8 @@ fn engine_version() -> String {
 #[pymodule]
 fn _rust_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(analyze_candles, m)?)?;
+    m.add_function(wrap_pyfunction!(indicators_json, m)?)?;
+    m.add_function(wrap_pyfunction!(evaluate_signal_json, m)?)?;
     m.add_function(wrap_pyfunction!(exit_metrics, m)?)?;
     m.add_function(wrap_pyfunction!(minimum_exit_price_py, m)?)?;
     m.add_function(wrap_pyfunction!(exit_is_allowed_py, m)?)?;

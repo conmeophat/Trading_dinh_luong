@@ -32,7 +32,8 @@ from .quant_factors import add_quant_factors, factor_snapshot
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="OKX Spot quantitative research")
     parser.add_argument("--bar", default=None, help="1H, 4H or 1D")
-    parser.add_argument("--limit", type=int, default=None, help="Number of recent candles (max 300)")
+    parser.add_argument("--limit", type=int, default=None, help="Use only the newest candles (max 300); omitted means all available history.")
+    parser.add_argument("--recent-only", action="store_true", help="Force a recent-candles backtest instead of full listing history.")
     parser.add_argument("--instruments", default=None, help="Comma-separated allowed pairs")
     parser.add_argument("--initial-cash", type=float, default=None, help="Backtest capital in USDT")
     parser.add_argument(
@@ -43,7 +44,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--forecast", action="store_true", help="Mô phỏng xác suất BTC/ETH/SOL từ dữ liệu OKX.")
     parser.add_argument("--forecast-prompts", action="store_true", help="Tạo prompt riêng cho ChatGPT/DeepSeek/Gemini.")
     parser.add_argument("--forecast-simulations", type=int, default=6000, help="Số kịch bản mỗi horizon và tài sản (1.000–50.000).")
-    parser.add_argument("--history-limit", type=int, default=2500, help="Số nến lịch sử OKX dùng cho forecast (100–5.000).")
+    parser.add_argument("--history-limit", type=int, default=0, help="Số nến tối đa cho forecast (100–100.000); 0 means paginate to the oldest available candle.")
     parser.add_argument("--import-ai-forecast", default=None, metavar="FILE|-", help="Nhập JSON dự báo từ một trong ba AI.")
     parser.add_argument("--ai-forecast-consensus", action="store_true", help="Xem dự báo AI đã nhập.")
     parser.add_argument("--forecast-score", action="store_true", help="Chấm forecast đã đến hạn bằng giá OKX thực tế và Brier score.")
@@ -124,7 +125,7 @@ def main() -> None:
         raise ValueError("Chỉ chọn một trong --forecast hoặc --forecast-prompts.")
     if args.forecast or args.forecast_prompts:
         result = forecast_all_assets(
-            bar=args.bar, history_limit=args.history_limit, simulations=args.forecast_simulations,
+            bar=args.bar, history_limit=(args.history_limit or None), simulations=args.forecast_simulations,
         )
         if args.forecast_prompts:
             prompts = build_three_ai_prompts(result)
@@ -167,6 +168,8 @@ def main() -> None:
         initial_cash=cash,
     )
     settings.validate()
+    if args.history_limit and not 100 <= args.history_limit <= 100000:
+        raise ValueError("--history-limit phải bằng 0 hoặc nằm trong 100–100.000.")
 
     latest_news, skipped_news_records = load_latest_assessment(args.news_store)
     bars_per_year = {"1H": 365 * 24, "4H": 365 * 6, "1D": 365}[settings.bar]
@@ -174,7 +177,16 @@ def main() -> None:
     halving_context = get_current_halving_context()
     output = []
     for instrument in settings.instruments:
-        candles = client.get_candles(instrument, settings.bar, settings.candle_limit)
+        if args.recent_only or args.limit is not None:
+            candles = client.get_candles(instrument, settings.bar, settings.candle_limit)
+            history_mode = "recent_only"
+        else:
+            candles = client.get_history_candles(
+                instrument, settings.bar,
+                limit=(args.history_limit or None),
+                closed_only=True,
+            )
+            history_mode = "all_available_history" if not args.history_limit else "historical_limit"
         if len(candles) < 2:
             output.append({
                 "instrument": instrument,
@@ -226,6 +238,10 @@ def main() -> None:
             "market": "OKX Spot",
             "bar": settings.bar,
             "candles": len(candles),
+            "history_mode": history_mode,
+            "history_complete": candles.attrs.get("history_complete"),
+            "history_safety_cap_reached": candles.attrs.get("history_safety_cap_reached", False),
+            "first_candle_utc": str(candles.iloc[0]["timestamp"]),
             "last_candle_utc": str(candles.iloc[-1]["timestamp"]),
             "news_intelligence": {
                 **news_context,

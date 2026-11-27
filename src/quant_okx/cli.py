@@ -71,10 +71,7 @@ def main() -> None:
 
         candles_with_cycle = add_halving_features(candles)
         enriched = add_indicators(candles_with_cycle)
-        factors = add_quant_factors(
-            candles,
-            bars_per_year=bars_per_year,
-        )
+        factors = add_quant_factors(candles, bars_per_year=bars_per_year)
         signal = evaluate_signal(enriched)
         result = run_backtest(
             candles,
@@ -82,7 +79,9 @@ def main() -> None:
             fee_rate=settings.fee_rate,
             risk_per_trade=settings.risk_per_trade,
             max_allocation=settings.max_allocation,
-            stop_atr_multiple=settings.stop_atr_multiple,
+            atr_sizing_multiple=settings.atr_sizing_multiple,
+            min_net_profit_pct=settings.min_net_profit_pct,
+            daily_return_target_pct=settings.daily_return_target_pct,
         )
         latest = enriched.iloc[-1]
         output.append({
@@ -103,23 +102,48 @@ def main() -> None:
             },
             "quant_factors": factor_snapshot(factors, instrument),
             "signal": {
-                "action": signal.action,
+                "raw_strategy_action": signal.action,
                 "reason": signal.reason,
                 "close": _finite_or_none(signal.close),
                 "rsi": _finite_or_none(signal.rsi),
                 "atr": _finite_or_none(signal.atr),
+                "note": "SELL signals are subject to the strict net-profit exit guard when a position is open.",
             },
             "backtest": {
                 "initial_cash": result.initial_cash,
-                "final_equity": result.final_equity,
-                "return_pct": result.return_pct,
+                "final_equity_marked_to_market": result.final_equity,
+                "return_pct_marked_to_market": result.return_pct,
                 "closed_trades": result.closed_trades,
                 "win_rate_pct": result.win_rate_pct,
                 "total_fees": result.total_fees,
+                "min_net_profit_pct_to_sell": result.min_net_profit_pct,
+                "daily_return_target_pct": result.daily_return_target_pct,
+                "daily_observation_days": result.daily_observation_days,
+                "daily_target_days_met": result.daily_target_days_met,
+                "daily_target_hit_rate_pct": result.daily_target_hit_rate_pct,
+                "mean_daily_return_pct": result.mean_daily_return_pct,
+                "best_daily_return_pct": result.best_daily_return_pct,
+                "worst_daily_return_pct": result.worst_daily_return_pct,
+                "max_drawdown_pct": result.max_drawdown_pct,
+                "blocked_loss_sell_count": result.blocked_loss_sell_count,
+                "blocked_below_target_sell_count": result.blocked_below_target_sell_count,
+                "unrealized_pnl_after_estimated_exit_fee": result.unrealized_pnl,
+                "open_position": result.open_position,
+                "policy": (
+                    "No loss sale. Sell only when net PnL is positive and net return after "
+                    "entry+exit fees is at least the configured profit floor. Open positions "
+                    "are not force-closed at the end of the sample."
+                ),
             },
         })
 
-    report = {"assets": output}
+    report = {
+        "risk_notice": (
+            "Daily return target is a benchmark, not a guarantee. No-loss selling can keep "
+            "capital locked in a falling asset indefinitely; marked-to-market equity can fall."
+        ),
+        "assets": output,
+    }
     if args.btc_daily_csv:
         historical_btc = load_ohlcv_csv(args.btc_daily_csv)
         report["btc_halving_event_study"] = halving_event_study(historical_btc)

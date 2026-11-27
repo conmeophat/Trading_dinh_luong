@@ -32,7 +32,7 @@ LOG = logging.getLogger("quant_okx.telegram")
 TELEGRAM_API = "https://api.telegram.org"
 MAX_TELEGRAM_TEXT = 3900
 ASSETS = ("BTC", "ETH", "SOL")
-SCORE_LINE_RE = re.compile(r"(?im)^\\s*(BTC|ETH|SOL)\\s*=\\s*(N/A|[+-]?\\d+(?:\\.\\d+)?)\\s*$")
+SCORE_LINE_RE = re.compile(r"(?im)^\s*(BTC|ETH|SOL)\s*=\s*(N/A|[+-]?\d+(?:\.\d+)?)\s*$")
 
 
 class TelegramBotError(RuntimeError):
@@ -180,10 +180,6 @@ class TelegramQuantBot:
     ) -> None:
         if not token or ":" not in token:
             raise TelegramBotError("TELEGRAM_BOT_TOKEN không hợp lệ hoặc đang trống.")
-        if not allowed_user_ids:
-            raise TelegramBotError(
-                "Cần thiết lập TELEGRAM_ALLOWED_USER_IDS bằng Telegram user ID của bạn."
-            )
         if bar not in {"1H", "4H", "1D"}:
             raise TelegramBotError("TELEGRAM_BAR chỉ nhận 1H, 4H hoặc 1D.")
         if not 1 <= candle_limit <= 300:
@@ -261,6 +257,7 @@ class TelegramQuantBot:
             "/score — Xem điểm AI đã nhập gần nhất.\n"
             "/status — Kiểm tra cấu hình và trạng thái dữ liệu.\n"
             "/import — Hướng dẫn gửi khối điểm AI.\n"
+            "/whoami — Hiển thị Telegram ID của chính bạn để cấu hình whitelist.\n"
             "/help — Xem hướng dẫn này.\n\n"
             "Sau khi ChatGPT trả kết quả, hãy gửi khối máy đọc có BTC=, ETH=, SOL= "
             "trong cùng một tin nhắn. Bot sẽ kiểm tra và lưu lịch sử.\n\n"
@@ -382,6 +379,19 @@ class TelegramQuantBot:
             return
 
         command, argument = parse_command(text)
+        # This bootstrap command reveals only the sender's own ID.
+        if command == "whoami":
+            self.send_text(
+                chat_id,
+                f"Telegram user ID của tài khoản này: {user_id}\n"
+                "Hãy đặt TELEGRAM_ALLOWED_USER_IDS bằng số này rồi khởi động lại bot.",
+            )
+            return
+
+        if user_id not in self.allowed_user_ids:
+            LOG.warning("Ignored message from non-allowed Telegram user")
+            return
+
         if command:
             self._handle_command(chat_id, command, argument)
             return
@@ -425,6 +435,10 @@ class TelegramQuantBot:
             bot_info.get("username"),
             sorted(self.allowed_user_ids),
         )
+        if not self.allowed_user_ids:
+            LOG.warning(
+                "Bootstrap mode: only /whoami is available until TELEGRAM_ALLOWED_USER_IDS is configured."
+            )
         offset: int | None = None
         while True:
             try:

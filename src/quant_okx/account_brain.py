@@ -178,6 +178,16 @@ def analyze_account_portfolio(
     allocation["usdt_average_cost_vnd_per_usdt"] = state.get(
         "cost_basis", {}
     ).get("usdt_average_cost_vnd_per_usdt", "0")
+    average_vnd_rate = Decimal(str(allocation["usdt_average_cost_vnd_per_usdt"]))
+    for recommendation in allocation["recommendations"]:
+        recommendation["allocation_cost_estimate_vnd"] = (
+            str(Decimal(str(recommendation["allocation_usdt"])) * average_vnd_rate)
+            if average_vnd_rate > 0 else None
+        )
+        recommendation["dca_cost_estimate_vnd"] = (
+            str(Decimal(str(recommendation["dca_budget_usdt"])) * average_vnd_rate)
+            if average_vnd_rate > 0 else None
+        )
     allocation["portfolio_store_updated_at"] = state.get("updated_at")
     allocation["account_data_source"] = (
         "Số dư do người dùng nhập hoặc đối soát; dữ liệu giá lấy từ nến Spot công khai OKX."

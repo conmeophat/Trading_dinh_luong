@@ -218,8 +218,9 @@ def format_account_recommendations(report: dict[str, Any]) -> str:
     """Render the account-wide Rust allocation and per-asset price plans."""
     lines = [
         "🧠 KẾ HOẠCH PHÂN BỔ DANH MỤC — RUST",
-        f"Khung nến: {report.get('bar', 'N/A')} | Cập nhật nến UTC: {report.get('last_candle_utc', 'N/A')}",
+        f"Khung nến: {report.get('bar', 'N/A')} | Cập nhật nến UTC+7: {report.get('last_candle_utc', 'N/A')}",
         f"USDT khả dụng: {_format_number(report.get('available_usdt'), 4, ' USDT')}",
+        "Lịch sử: dùng toàn bộ nến OKX còn truy cập được; kiểm tra mốc sớm nhất bên dưới.",
         f"Giá vốn P2P bình quân: {_format_number(report.get('usdt_average_cost_vnd_per_usdt'), 2, ' VND/USDT')}",
         f"Trần triển khai: {_format_number(report.get('deployment_cap_usdt'), 2, ' USDT')}",
         f"Ngân sách chiến lược chính: {_format_number(report.get('primary_strategy_allocated_usdt'), 2, ' USDT')}",
@@ -235,14 +236,33 @@ def format_account_recommendations(report: dict[str, Any]) -> str:
             f" | giá vốn {_format_number(item_balance.get('average_entry_price_usdt'), 4, ' USDT')}"
         )
     lines.append("")
+    history = report.get("history_collection", {})
+    for instrument, history_item in history.items():
+        asset = instrument.split("-", 1)[0]
+        lines.append(
+            f"Lịch sử {asset}: {history_item.get('rows', 0)} nến | "
+            f"từ {history_item.get('oldest_candle', 'N/A')} đến {history_item.get('newest_candle', 'N/A')} | "
+            f"đã chạm đáy dữ liệu: {history_item.get('history_complete', 'N/A')}"
+        )
+    lines.append("")
     for item in report.get("recommendations", []):
         instrument = item.get("instrument", "UNKNOWN")
         asset = instrument.split("-", 1)[0]
+        gate = item.get("sell_gate", {})
         lines.extend([
             f"{asset} — {item.get('strategy', 'WAIT')}",
+            f"  Quant action: {item.get('quant_action', 'HOLD')} "
+            f"(trước cổng PNL: {item.get('raw_quant_action', 'N/A')})",
             f"  Regime: {item.get('regime', 'N/A')} | Quant: {_format_number(item.get('quant_score'), 1)}/100"
             f" | Confidence: {_format_number(item.get('confidence_pct'), 0, '%')}",
         ])
+        if gate.get("status") not in {None, "NO_OPEN_POSITION"}:
+            lines.append(
+                f"  SELL gate: {_format_number(gate.get('net_return_after_estimated_entry_and_exit_fees_pct'), 3, '%')} "
+                f"| PNL {_format_number(gate.get('net_pnl_after_estimated_entry_and_exit_fees_usdt'), 4, ' USDT')} "
+                f"| tối thiểu +{_format_number(gate.get('minimum_net_return_pct'), 2, '%')} "
+                f"| {gate.get('status')}"
+            )
         if item.get("allocation_usdt", 0) > 0:
             lines.extend([
                 f"  Vốn dự kiến: {_format_number(item.get('allocation_usdt'), 2, ' USDT')}",
@@ -294,6 +314,8 @@ def format_account_recommendations(report: dict[str, Any]) -> str:
     lines.extend([
         "Đây là kế hoạch tham khảo theo nến đã đóng, không phải lệnh đã đặt hay lời hứa lợi nhuận.",
         "Giá/khối lượng chỉ là tham chiếu; kiểm tra phí, spread, slippage, tickSz, lotSz và minSz.",
+        "SELL chỉ được phép khi PNL ròng ước tính sau phí mua và bán đạt ít nhất +1,5%; nếu không, engine giữ HOLD.",
+        "Chế độ sideway ưu tiên Grid theo cổng xác nhận; biến động mạnh dùng quan sát/phòng thủ, không ép mở lệnh.",
         "Dữ liệu số dư là số liệu người dùng nhập/đối soát, không được xác thực trực tiếp bởi OKX.",
     ])
     return "\n".join(lines)

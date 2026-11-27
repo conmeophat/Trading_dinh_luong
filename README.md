@@ -1,17 +1,27 @@
 # Quant Trading System — OKX Spot
 
-Hệ thống nghiên cứu giao dịch định lượng cho **OKX Spot** với ba cặp mặc định: BTC-USDT, ETH-USDT và SOL-USDT.
+Hệ thống nghiên cứu định lượng cho OKX Spot với BTC-USDT, ETH-USDT và SOL-USDT.
 
-## Phạm vi
+## Quy tắc lợi nhuận mới
+
+- **Mục tiêu lợi nhuận danh mục mỗi ngày: tối thiểu 1,5%**. Đây là chỉ tiêu đo lường, không phải mức lợi nhuận bảo đảm; hệ thống không mở lệnh cưỡng ép chỉ để cố đạt mục tiêu.
+- **Mức lợi nhuận ròng tối thiểu để bán một vị thế: 1,5%** trên tổng giá vốn gồm giá mua và phí mua, sau khi trừ phí bán.
+- **Không bán lỗ ở bất kỳ mức nào.** Nếu PnL ròng âm dù chỉ một lượng rất nhỏ, lệnh bán bị chặn. Nếu PnL dương nhưng chưa đạt 1,5%, vẫn giữ vị thế.
+- Bộ mô phỏng dùng Decimal để kiểm tra PnL và giá bán tối thiểu mà không làm tròn trước khi ra quyết định.
+- Take-profit được mô phỏng khi giá High của nến chạm giá bán tối thiểu đã tính phí. Tín hiệu SELL chỉ được thực hiện tại Open nến kế tiếp nếu qua profit guard.
+- Không force-close vị thế cuối kỳ. Vị thế chưa đạt mục tiêu được giữ mở và báo cáo PnL chưa thực hiện (mark-to-market).
+
+**Hệ quả quan trọng:** quy tắc không bán lỗ có thể giữ vốn trong BTC/ETH/SOL vô thời hạn; giá có thể tiếp tục giảm sâu, thanh khoản có thể suy yếu và giá trị tài sản có thể gần bằng 0. Không bán lỗ không đồng nghĩa không bị lỗ kinh tế. Nếu không có đường hồi phục, vốn bị khóa và không thể tái phân bổ.
+
+**Mục tiêu 1,5% mỗi ngày không thể được bảo đảm bởi mô hình giao dịch.** Khi lãi kép hằng ngày, 1,5%/ngày tương đương khoảng 229 lần vốn sau 365 ngày (trước thuế và các chi phí khác); đây là mức cực kỳ tham vọng. Báo cáo chỉ đo số ngày đạt mục tiêu, không giả định ngày nào cũng đạt.
+
+## Tính năng định lượng
 
 - Dữ liệu nến OKX Spot đã đóng.
-- EMA, RSI, ATR và các yếu tố định lượng: momentum, realized volatility, drawdown, xu hướng EMA, volume z-score.
-- Bitcoin Halving Cycle: ngày Halving, block height, tiến độ chu kỳ, giai đoạn trước/sau Halving.
-- Halving Event Study: lợi nhuận trước 30 ngày và sau 30/90/180/365 ngày, cùng thống kê max upside và drawdown trong cửa sổ.
-- Halving Phase Performance: thống kê lợi nhuận kỳ hạn 30 ngày theo giai đoạn chu kỳ.
-- Backtesting từng tài sản, mô hình long-only Spot, phí giả định và giới hạn rủi ro.
-
-**Lưu ý phương pháp:** Halving là sự kiện giảm phát hành BTC, không phải tín hiệu mua độc lập. Các chỉ số factor hiện dùng để mô tả bối cảnh và phục vụ nghiên cứu, không tự thay đổi tín hiệu BUY/SELL hoặc kích thước vị thế. Mẫu Halving lịch sử rất nhỏ; thống kê mô tả không chứng minh quan hệ nhân quả hay khả năng dự báo.
+- EMA, RSI, ATR, momentum, realized volatility, drawdown, trend alignment, volume z-score.
+- Bitcoin Halving Cycle và Halving Event Study.
+- Backtest long-only Spot với phí, mức phân bổ vốn và profit-only exit guard.
+- Daily performance benchmark, daily hit rate, max drawdown, blocked sell counts, unrealized PnL và open-position report.
 
 ## Cài đặt (Windows PowerShell)
 
@@ -22,61 +32,54 @@ python -m pip install --upgrade pip
 python -m pip install -e ".[dev]"
 \`\`\`
 
-## Chạy phân tích hiện tại
+## Chạy kiểm thử
 
 \`\`\`powershell
 python -m pytest
+\`\`\`
+
+## Chạy phân tích
+
+\`\`\`powershell
 python -m quant_okx.cli --bar 4H --limit 300 --initial-cash 1000
 \`\`\`
 
-Chọn khung thời gian:
+Khung dữ liệu: \`1H\`, \`4H\`, \`1D\`.
+
+## Cấu hình
+
+- \`OKX_FEE_RATE\`: giả định phí mỗi chiều; thay bằng phí thực tế.
+- \`INITIAL_CASH\`: vốn mô phỏng USDT.
+- \`RISK_PER_TRADE\`: ngân sách sizing theo độ biến động; không còn là mức lỗ tối đa vì không có stop-loss.
+- \`MAX_ALLOCATION\`: tỷ lệ vốn tối đa cho một vị thế.
+- \`ATR_SIZING_MULTIPLE\`: hệ số ATR dùng để xác định khối lượng, không dùng để đóng vị thế lỗ.
+- \`MIN_NET_PROFIT_PCT\`: mặc định 1.5; không cho phép thấp hơn 1.5%.
+- \`DAILY_RETURN_TARGET_PCT\`: mặc định 1.5; mục tiêu đo lường theo ngày UTC, không phải bảo đảm.
+
+Ví dụ PowerShell:
+
 \`\`\`powershell
-python -m quant_okx.cli --bar 1H --limit 300
-python -m quant_okx.cli --bar 1D --limit 300
+$env:MIN_NET_PROFIT_PCT = "1.5"
+$env:DAILY_RETURN_TARGET_PCT = "1.5"
+$env:OKX_FEE_RATE = "0.001"
+python -m quant_okx.cli --bar 4H --limit 300
 \`\`\`
 
-## Halving Event Study dùng dữ liệu dài hạn
+## Halving Event Study
 
-OKX recent candles chỉ trả dữ liệu gần đây; vì vậy không được dùng vài trăm nến mới nhất để tuyên bố đã kiểm định các sự kiện 2012/2016. Hãy chuẩn bị CSV BTC daily đủ bao phủ các mốc cần nghiên cứu, với header:
-
-\`\`\`csv
-timestamp,open,high,low,close,volume
-2012-11-27T00:00:00Z,.......
-2012-11-28T00:00:00Z,.......
-\`\`\`
-
-Sau đó chạy:
+Chuẩn bị CSV BTC daily thực với các cột \`timestamp,open,high,low,close,volume\`, đủ phạm vi lịch sử cần nghiên cứu:
 
 \`\`\`powershell
 python -m quant_okx.cli --bar 4H --limit 300 --btc-daily-csv .\data\BTC-USDT-1D.csv
 \`\`\`
 
-CSV phải chứa dữ liệu thực; không nội suy hoặc tự tạo các mức giá còn thiếu. Báo cáo sẽ để \`null\` cho mốc/horizon không có dữ liệu đủ, không được xem đó là lợi nhuận 0%.
+## Giới hạn
 
-Kết quả bổ sung:
-- \`btc_halving_event_study\`: thống kê trước và sau từng kỳ Halving đã hoàn tất.
-- \`btc_halving_phase_performance\`: lợi nhuận 30 ngày theo giai đoạn chu kỳ, lấy mẫu cách nhau 30 ngày để giảm chồng lấn quan sát.
-- \`quant_factors\`: momentum 20/60 bars, realized volatility, drawdown, trend alignment và volume z-score trên từng tài sản.
-
-Các số liệu phụ thuộc chất lượng, nguồn gốc, múi giờ và phạm vi lịch sử của file CSV. Nên ghi nguồn dữ liệu cùng file để tái lập kết quả.
-
-## Cấu hình
-
-- \`OKX_BASE_URL\`: mặc định \`https://www.okx.com\`.
-- \`OKX_INSTRUMENTS\`: mặc định \`BTC-USDT,ETH-USDT,SOL-USDT\`.
-- \`OKX_BAR\`: \`1H\`, \`4H\`, \`1D\`.
-- \`OKX_FEE_RATE\`: giả định phí mỗi chiều, mặc định 0.001; thay theo tier thực tế.
-- \`INITIAL_CASH\`: vốn backtest USDT, mặc định 1000.
-- \`RISK_PER_TRADE\`: mức rủi ro theo khoảng cách stop, mặc định 0.005.
-- \`MAX_ALLOCATION\`: mức phân bổ tối đa một vị thế, mặc định 0.25.
-- \`HALVING_BLOCK_HEIGHT_URL\`: endpoint chiều cao block hiện tại, mặc định mempool.space.
-
-## Giới hạn an toàn
-
-- Không cần API key để đọc dữ liệu công khai.
-- Không có chức năng đặt/hủy lệnh thật, không Futures, không margin và không đòn bẩy.
-- Backtest chưa mô phỏng đầy đủ order book, partial fills, market impact, latency và exchange lot-size filters.
-- Trước khi sử dụng vốn thật phải thực hiện out-of-sample, walk-forward, kiểm tra phí/trượt giá và OKX Demo Trading.
+- Đây là backtester nghiên cứu; chưa có chức năng gửi lệnh thật hoặc quản lý lệnh đang mở trên OKX.
+- PnL mark-to-market là giá trị ước tính, không phải tiền đã chốt.
+- Mô phỏng nến không đảm bảo lệnh limit được khớp thực tế; còn thiếu order-book queue, partial fills, market impact, latency và exchange filters.
+- Không bán lỗ là một ràng buộc có thể làm tài khoản mắc kẹt trong tài sản giảm giá. Cần xem cả drawdown và thời gian giữ vị thế, không chỉ tỷ lệ lệnh thắng.
+- Không dùng tiền thật chỉ vì backtest có kết quả tích cực; cần out-of-sample, walk-forward và OKX Demo Trading.
 
 ## Tài liệu
 

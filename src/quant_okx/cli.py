@@ -13,6 +13,8 @@ from .backtest import run_backtest
 from .config import load_settings
 from .event_study import halving_event_study, halving_phase_forward_returns, load_ohlcv_csv
 from .halving_cycle import add_halving_features, context_for_asset, get_current_halving_context
+from .ai_forecasts import DEFAULT_STORE as DEFAULT_AI_FORECAST_STORE, ai_forecast_consensus, build_three_ai_prompts, import_ai_forecast
+from .probability_engine import forecast_all_assets
 from .news_intelligence import (
     DEFAULT_STORE,
     NewsScoreError,
@@ -37,6 +39,12 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="CSV lịch sử BTC daily (timestamp, open, high, low, close, volume) cho Halving Event Study",
     )
+    parser.add_argument("--forecast", action="store_true", help="Mô phỏng xác suất BTC/ETH/SOL từ dữ liệu OKX.")
+    parser.add_argument("--forecast-prompts", action="store_true", help="Tạo prompt riêng cho ChatGPT/DeepSeek/Gemini.")
+    parser.add_argument("--forecast-simulations", type=int, default=6000, help="Số kịch bản mỗi horizon và tài sản (1.000–50.000).")
+    parser.add_argument("--import-ai-forecast", default=None, metavar="FILE|-", help="Nhập JSON dự báo từ một trong ba AI.")
+    parser.add_argument("--ai-forecast-consensus", action="store_true", help="Xem dự báo AI đã nhập.")
+    parser.add_argument("--ai-forecast-store", default=str(DEFAULT_AI_FORECAST_STORE), help="Đường dẫn lịch sử dự báo AI.")
     parser.add_argument(
         "--news-prompt",
         action="store_true",
@@ -109,6 +117,28 @@ def _handle_news_commands(args: argparse.Namespace) -> bool:
 
 def main() -> None:
     args = parse_args()
+    if args.forecast and args.forecast_prompts:
+        raise ValueError("Chỉ chọn một trong --forecast hoặc --forecast-prompts.")
+    if args.forecast or args.forecast_prompts:
+        result = forecast_all_assets(
+            bar=args.bar, candle_limit=args.limit, simulations=args.forecast_simulations,
+        )
+        if args.forecast_prompts:
+            prompts = build_three_ai_prompts(result)
+            for provider, prompt in prompts.items():
+                print("\n\n" + "=" * 24 + " " + provider.upper() + " " + "=" * 24 + "\n")
+                print(prompt)
+        else:
+            print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
+        return
+    if args.import_ai_forecast is not None:
+        pasted = sys.stdin.read() if args.import_ai_forecast == "-" else Path(args.import_ai_forecast).read_text(encoding="utf-8")
+        record = import_ai_forecast(pasted, args.ai_forecast_store)
+        print(json.dumps({"status": "imported", "provider": record["provider"], "as_of": record["as_of"], "forecast_count": len(record["forecasts"]), "store": args.ai_forecast_store}, ensure_ascii=False, indent=2))
+        return
+    if args.ai_forecast_consensus:
+        print(json.dumps(ai_forecast_consensus(args.ai_forecast_store), ensure_ascii=False, indent=2))
+        return
     if _handle_news_commands(args):
         return
 

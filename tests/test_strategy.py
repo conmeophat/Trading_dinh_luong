@@ -28,3 +28,12 @@ def test_in_position_signal_is_also_computed_by_rust():
     signal = evaluate_signal(make_candles(), in_position=True)
     assert signal.action in {"SELL", "HOLD"}
     assert signal.close > 0
+
+
+
+def test_strategy_object_exposes_rust_model_diagnostics():
+    signal = latest_signal(make_candles())
+    assert isinstance(signal.quant_model, dict)
+    assert signal.quant_model["version"] == "multi_factor_v1"
+    assert -100 <= signal.quant_model["composite_score"] <= 100
+    assert 0 <= signal.quant_model["confidence_pct"] <= 100

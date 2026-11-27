@@ -25,6 +25,7 @@ import httpx
 
 from .dca import calculate_dca_plan, normalize_instrument
 from .probability_engine import forecast_asset, forecast_all_assets, format_probability_forecast
+from .forecast_tracking import evaluate_matured_forecasts, record_ai_forecast
 from .ai_forecasts import (
     DEFAULT_STORE as DEFAULT_AI_FORECAST_STORE,
     AIForecastError,
@@ -873,6 +874,7 @@ class TelegramQuantBot:
             "/forecast [BTC|ETH|SOL|ALL] [SIMULATIONS] — Mô phỏng xác suất và dải giá 1/7/30/90 ngày.\n"
             "/ai-prompts — Tạo ba prompt riêng cho ChatGPT, DeepSeek và Gemini.\n"
             "/ai-forecast — Xem dự báo AI đã nhập và mức bất đồng.\n"
+            "/forecast-score — Chấm dự báo đã đến hạn bằng giá thực tế và Brier score.\n"
             "/score — Xem điểm AI đã nhập gần nhất.\n"
             "/status — Kiểm tra cấu hình và trạng thái dữ liệu.\n"
             "/import — Hướng dẫn gửi khối điểm AI.\n"
@@ -918,6 +920,15 @@ class TelegramQuantBot:
 
         if command in {"ai-prompts", "forecast-prompts"}:
             self._run_three_ai_prompts(chat_id)
+            return
+
+        if command in {"forecast-score", "forecast-scorecard"}:
+            try:
+                report = evaluate_matured_forecasts()
+                self.send_text(chat_id, json.dumps(report, ensure_ascii=False, indent=2))
+            except Exception:
+                LOG.exception("Forecast scoring failed")
+                self.send_text(chat_id, "Không chấm được dự báo. Kiểm tra nguồn dữ liệu OKX và log bot.")
             return
 
         if command in {"ai-forecast", "ai-score"}:
@@ -1173,11 +1184,14 @@ class TelegramQuantBot:
         if '"forecasts"' in text and '"provider"' in text:
             try:
                 record = import_ai_forecast(text, self.ai_forecast_store)
+                tracking_added = record_ai_forecast(record)
             except AIForecastError as exc:
                 self.send_text(chat_id, "❌ JSON dự báo AI chưa hợp lệ: " + str(exc))
                 return
             summary = ai_forecast_consensus(self.ai_forecast_store)
-            self.send_text(chat_id, f"✅ Đã lưu dự báo từ {record['provider'].upper()} — {len(record['forecasts'])} dòng.\n\n" + json.dumps(summary, ensure_ascii=False, indent=2))
+            self.send_text(chat_id, f"✅ Đã lưu dự báo từ {record['provider'].upper()} — {len(record['forecasts'])} dòng.\n"
+                f"Đã ghi {tracking_added} dự báo có giá tham chiếu vào sổ chấm điểm.\n\n"
+                + json.dumps(summary, ensure_ascii=False, indent=2))
             return
         if looks_like_assessment(text):
             try:

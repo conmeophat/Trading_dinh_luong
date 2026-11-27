@@ -566,7 +566,7 @@ def format_quant_report(report: dict[str, Any]) -> str:
             f" | đạt {'CÓ' if latest_daily.get('target_met') else 'CHƯA'}",
             f"  PNL tuần: mục tiêu >{backtest.get('weekly_return_target_pct', 20):.2f}%"
             f" | thực tế {_format_number(latest_week.get('weekly_return_pct'), 2, '%')}"
-            f" | mục tiêu tuần {'ĐẠT' if latest_week.get('target_met') else 'CHƯA ĐẠT'}",
+            f" | trạng thái tuần {('ĐẠT' if latest_week.get('target_met') else 'CHƯA ĐẠT') if latest_week.get('complete_week') else 'ĐANG DIỄN RA'}",
             f"  Tuần đạt mục tiêu: {backtest.get('weekly_target_weeks_met', 0)}/{backtest.get('weekly_observation_weeks', 0)}",
             f"  Latency giả lập bổ sung: {backtest.get('assumed_additional_latency_ms', 0)} ms"
             " (không phải độ trễ mạng/khớp lệnh thực tế)",

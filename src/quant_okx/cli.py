@@ -9,6 +9,7 @@ from dataclasses import replace
 
 from .backtest import run_backtest
 from .config import load_settings
+from .halving_cycle import add_halving_features, context_for_asset, get_current_halving_context
 from .indicators import add_indicators
 from .okx_client import OKXPublicClient
 from .strategy import evaluate_signal
@@ -49,6 +50,7 @@ def main() -> None:
     settings.validate()
 
     client = OKXPublicClient(settings.base_url)
+    halving_context = get_current_halving_context()
     output = []
     for instrument in settings.instruments:
         candles = client.get_candles(instrument, settings.bar, settings.candle_limit)
@@ -59,7 +61,8 @@ def main() -> None:
             })
             continue
 
-        enriched = add_indicators(candles)
+        candles_with_cycle = add_halving_features(candles)
+        enriched = add_indicators(candles_with_cycle)
         signal = evaluate_signal(enriched)
         result = run_backtest(
             candles,
@@ -69,12 +72,23 @@ def main() -> None:
             max_allocation=settings.max_allocation,
             stop_atr_multiple=settings.stop_atr_multiple,
         )
+        latest = enriched.iloc[-1]
         output.append({
             "instrument": instrument,
             "market": "OKX Spot",
             "bar": settings.bar,
             "candles": len(candles),
             "last_candle_utc": str(candles.iloc[-1]["timestamp"]),
+            "halving_cycle": {
+                **context_for_asset(halving_context, instrument),
+                "phase_at_last_candle": str(latest["halving_phase"]),
+                "days_since_last_halving_at_last_candle": float(latest["halving_days_since"]),
+                "estimated_cycle_progress_pct_at_last_candle": float(latest["halving_cycle_progress_pct"]),
+                "note": (
+                    "Halving is a BTC supply event. This context is reported for research; "
+                    "it does not independently create BUY/SELL signals or alter position size."
+                ),
+            },
             "signal": {
                 "action": signal.action,
                 "reason": signal.reason,

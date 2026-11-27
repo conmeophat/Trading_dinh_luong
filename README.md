@@ -586,3 +586,95 @@ print(plan["dca"]["levels"] if plan["dca"] else None)
 python -m pytest tests/test_portfolio_brain.py -q
 cargo test --manifest-path rust/quant_engine/Cargo.toml
 \`\`\`
+
+
+## P2P Deposit Ledger, Account Balances & Account-Wide Allocation
+
+The Telegram bot now keeps a **manual portfolio ledger** for VND-to-USDT P2P deposits and OKX Spot holdings. This is not an OKX private-account API integration: the user records deposits and reconciles balances visible in OKX.
+
+### Telegram commands and buttons
+
+| Command / button | Function |
+|---|---|
+| \`/portfolio\` | Open the portfolio menu and current balances |
+| \`💸 Đã nạp USDT bằng P2P\` | Record a completed P2P purchase using VND paid and the VND/USDT rate |
+| \`✏️ Sửa số dư USDT/BTC/ETH/SOL\` | Reconcile the four balances and the three coin average entry prices |
+| \`/balances\` | Show balances and the edit button |
+| \`/recommend\` or \`🧠 Engine đề xuất phân bổ\` | Fetch BTC/ETH/SOL public candles and ask the Rust account allocator for one shared capital plan |
+| \`/cancel\` | Cancel an unfinished input flow |
+
+### P2P flow
+
+1. Complete the P2P trade and verify that USDT has arrived in OKX.
+2. Open \`/portfolio\` and press **Đã nạp USDT bằng P2P**.
+3. Enter the total VND transferred from ATM/bank. Use digits without thousand separators, e.g. \`5000000\`.
+4. Enter the VND price for one USDT at the time of the trade, e.g. \`26350\`.
+5. Review the computed USDT amount and press **Xác nhận đã nhận USDT**.
+
+Formula:
+
+\`\`\`text
+USDT nhận ước tính = VND đã chuyển / tỷ giá (VND cho 1 USDT)
+\`\`\`
+
+For example, VND 5,000,000 at 25,000 VND/USDT adds an estimated 200 USDT to the ledger. The system also records the timestamp, VND amount and rate, and computes the weighted average VND cost of USDT purchases recorded through this P2P flow.
+
+**Important:** the credited amount is an estimate from the two entered fields. If the USDT amount actually credited by OKX differs because of the trade details or your input, press the balance edit button and replace the USDT balance with the real available amount shown by OKX. The historical P2P record remains available.
+
+### Reconcile USDT, BTC, ETH and SOL
+
+Press **Sửa số dư** and send a single message with all seven fields:
+
+\`\`\`text
+USDT=250 BTC=0.001 BTC_AVG=95000 ETH=0 ETH_AVG=0 SOL=2 SOL_AVG=180
+\`\`\`
+
+- \`USDT\`: currently available USDT, not total lifetime P2P purchases.
+- \`BTC\`, \`ETH\`, \`SOL\`: actual coin quantities currently held.
+- \`BTC_AVG\`, \`ETH_AVG\`, \`SOL_AVG\`: average entry prices in USDT. A held coin must have a positive average entry price. For a coin not held, enter quantity and average price as zero.
+
+The edit is a replacement of current balances, not an additional deposit. Each reconciliation is added to an adjustment history so a prior snapshot is retained.
+
+### Account-wide Rust recommendations
+
+\`/recommend\` uses the balances saved in the portfolio ledger and newly fetched closed OKX candles for BTC-USDT, ETH-USDT and SOL-USDT. Each asset is first evaluated by the hybrid Grid/Darvas/DCA/Quant brain; the final cross-asset budget split is then calculated by a dedicated Rust allocator.
+
+Default capital limits:
+- Total deployment ceiling: 50% of the current USDT balance. The Rust API refuses a configured ceiling above 75%.
+- At most 80% of the deployment ceiling is available for the primary Grid/Darvas/Quant plan; the remaining 20% is reserved as a DCA pool.
+- Maximum combined primary + DCA allocation per coin: 25% of the current USDT balance by default.
+- DCA funds are assigned only to an existing holding whose DCA gate is \`MANUAL_REVIEW_ONLY\` and whose market regime is not \`bear_trend\` or \`high_volatility\`.
+- Money not assigned to a plan remains in the displayed USDT reserve. A coin in a blocked market regime receives no new primary allocation.
+
+The response includes each market regime, Quant score, chosen strategy, capital amount, reference entry price, estimated quantity, Grid levels and any DCA levels that passed the DCA planning gate. The entry price is a research reference, not a guaranteed fill price. Coin quantities are estimates before exchange-specific lot-size rounding.
+
+### Local data and deployment persistence
+
+The ledger is stored in:
+
+\`\`\`text
+data/portfolio_state.json
+\`\`\`
+
+The file is ignored by Git and must not be committed: it contains personal balances and transaction history. You may override the path with:
+
+\`\`\`text
+PORTFOLIO_STORE_PATH=data/portfolio_state.json
+\`\`\`
+
+When deploying the bot to a server, mount a persistent volume at the chosen path and back up the ledger securely. If the host filesystem is ephemeral and is not backed by a persistent volume, the portfolio ledger can be lost on redeploy or restart.
+
+### Tests
+
+\`\`\`powershell
+python -m pytest tests/test_portfolio_store.py tests/test_account_allocator.py tests/test_telegram_bot.py -q
+cargo test --manifest-path rust/quant_engine/Cargo.toml
+\`\`\`
+
+### Explicit boundaries
+
+- Telegram does not control the OKX app, read the user's private wallet, or automatically verify P2P completion. The bot trusts the VND amount and rate entered by the user.
+- The balance editor is the manual reconciliation mechanism for actual USDT/BTC/ETH/SOL balances and average entry prices.
+- The allocator uses public OHLCV candles and heuristic strategy scores; it is not a proven optimal portfolio optimizer and does not guarantee returns.
+- No order is placed, canceled or amended at OKX. Before any manual order, verify the live order book, spread, slippage, fees, \`tickSz\`, \`lotSz\` and \`minSz\`.
+- Grid inventory, false Darvas breakouts, DCA exposure and crypto price gaps can all cause losses. The report is a research plan, not a personal financial recommendation.

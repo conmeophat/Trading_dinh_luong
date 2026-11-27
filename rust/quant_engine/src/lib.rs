@@ -1769,4 +1769,76 @@ mod tests {
         assert!(plan_dca(synthetic_dca_candles(0.006), config).is_err());
     }
 
+
+    fn model_test_candles(count: usize, slope: f64, range_fraction: f64) -> Vec<Candle> {
+        (0..count).map(|i| {
+            let close = 150.0 + slope * i as f64 + ((i as f64) * 0.31).sin() * 0.35;
+            Candle {
+                timestamp: format!("2026-01-{:02}T00:00:00Z", (i % 28) + 1),
+                open: close.to_string(),
+                high: (close * (1.0 + range_fraction)).to_string(),
+                low: (close * (1.0 - range_fraction)).to_string(),
+                close: close.to_string(),
+                volume: Some((1000.0 + (i % 9) as f64 * 35.0).to_string()),
+            }
+        }).collect()
+    }
+
+    fn evaluate_test_model(candles: &[Candle], in_position: bool) -> QuantModelOutput {
+        let (_, highs, lows, closes) = parse_candles(candles).unwrap();
+        let volumes: Vec<f64> = candles.iter().map(|candle| {
+            candle.volume.as_deref().unwrap().parse::<f64>().unwrap()
+        }).collect();
+        let base = calculate_indicators(&highs, &lows, &closes);
+        let advanced = calculate_advanced_indicators(&highs, &lows, &closes, &volumes);
+        evaluate_quant_model_at(
+            closes.len() - 1, candles, &closes, &base, &advanced, in_position
+        )
+    }
+
+    #[test]
+    fn multi_factor_model_outputs_bounded_scores_and_diagnostics() {
+        let candles = model_test_candles(260, 0.08, 0.006);
+        let model = evaluate_test_model(&candles, false);
+
+        assert!(model.composite_score >= -100.0 && model.composite_score <= 100.0);
+        assert!(model.confidence_pct >= 0.0 && model.confidence_pct <= 100.0);
+        assert!(model.ema200.is_some());
+        assert!(model.macd_hist.is_some());
+        assert!(model.adx14.is_some());
+        assert!(model.version == "multi_factor_v1");
+        assert!(model.action == "BUY" || model.action == "HOLD");
+    }
+
+    #[test]
+    fn multi_factor_model_identifies_bearish_market_regime() {
+        let candles = model_test_candles(260, -0.22, 0.004);
+        let model = evaluate_test_model(&candles, false);
+
+        assert_eq!(model.regime, "bear_trend");
+        assert_eq!(model.risk_gate, "BLOCK_NEW_ENTRY_DOWNTREND");
+        assert_eq!(model.action, "HOLD");
+        assert!(model.factors.trend < 0.0);
+        assert!(model.composite_score < 0.0);
+    }
+
+    #[test]
+    fn multi_factor_model_blocks_entries_during_extreme_volatility() {
+        let candles = model_test_candles(260, 0.08, 0.08);
+        let model = evaluate_test_model(&candles, false);
+
+        assert_eq!(model.regime, "high_volatility");
+        assert_eq!(model.risk_gate, "BLOCK_NEW_ENTRY_HIGH_VOLATILITY");
+        assert_eq!(model.action, "HOLD");
+    }
+
+    #[test]
+    fn flat_market_does_not_create_a_directional_entry() {
+        let candles = model_test_candles(260, 0.0, 0.003);
+        let model = evaluate_test_model(&candles, false);
+
+        assert_eq!(model.action, "HOLD");
+        assert!(model.composite_score.abs() < 35.0);
+    }
+
 }

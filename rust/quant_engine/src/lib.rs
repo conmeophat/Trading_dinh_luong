@@ -2294,8 +2294,15 @@ fn allocate_account(
     let mut dca_allocations = vec![0.0_f64; candidates.len()];
     if !dca_eligible.is_empty() && dca_reserve_cap >= 10.0 {
         let per_holding = dca_reserve_cap / dca_eligible.len() as f64;
-        for index in dca_eligible.drain(..) {
-            dca_allocations[index] = per_holding;
+        if per_holding >= 10.0 {
+            for index in dca_eligible.drain(..) {
+                let remaining_asset_capacity =
+                    (per_asset_cap - primary_allocations[index]).max(0.0);
+                let allocation = per_holding.min(remaining_asset_capacity);
+                if allocation >= 10.0 {
+                    dca_allocations[index] = allocation;
+                }
+            }
         }
     }
 

@@ -22,6 +22,7 @@ from .news_intelligence import (
     news_context_for_asset,
 )
 from .okx_client import OKXPublicClient
+from .portfolio_brain import evaluate_portfolio_brain
 from .quant_factors import add_quant_factors, factor_snapshot
 
 
@@ -157,6 +158,16 @@ def main() -> None:
             daily_return_target_pct=settings.daily_return_target_pct,
         )
         signal = result.latest_signal
+        brain = (
+            evaluate_portfolio_brain(
+                candles,
+                settings.initial_cash,
+                fee_rate=settings.fee_rate,
+                max_deploy_pct=0.50,
+            )
+            if len(candles) >= 60
+            else None
+        )
         latest = candles_with_cycle.iloc[-1]
         asset = instrument.split("-")[0]
         news_context = (
@@ -198,6 +209,7 @@ def main() -> None:
                 ),
             },
             "quant_factors": factor_snapshot(factors, instrument),
+            "portfolio_brain": brain,
             "signal": {
                 "raw_strategy_action": signal["action"],
                 "reason": signal["reason"],

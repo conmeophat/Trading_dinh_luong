@@ -733,7 +733,7 @@ Lịch sử AI lưu tại `data/ai_forecasts.jsonl` và được .gitignore lo�
 
 ### Giới hạn dữ liệu và xác suất
 
-- Forecast, backtest, `/report`, `/recommend` và `/brain` mặc định phân trang nến OKX history-candles đến trang cũ nhất mà API còn trả về. Mỗi trang tối đa 100 nến; có safety cap 100.000 nến cho mỗi tài sản. Báo cáo ghi mốc nến đầu/cuối và cờ history_complete/safety_cap_reached. Đây là toàn bộ dữ liệu hiện truy cập được từ OKX, không thể khẳng định luôn trùng chính xác ngày giao dịch đầu tiên của token.
+- Forecast, backtest, lệnh DCA, `/report`, `/recommend` và `/brain` mặc định phân trang nến OKX history-candles đến trang cũ nhất mà API còn trả về. Mỗi trang tối đa 100 nến; có safety cap 100.000 nến cho mỗi tài sản. Báo cáo ghi mốc nến đầu/cuối và cờ history_complete/safety_cap_reached. Đây là toàn bộ dữ liệu hiện truy cập được từ OKX, không thể khẳng định luôn trùng chính xác ngày giao dịch đầu tiên của token.
 - Wyckoff chỉ dùng một cửa sổ ngắn của nến có sẵn; cần lịch sử dài hơn và volume đáng tin cậy để đánh giá tốt hơn.
 - Event study halving hiện có bốn lần halving đã xảy ra; cỡ mẫu nhỏ và không thể suy ra chu kỳ tương lai tất định.
 - Polymarket/Kalshi có thể không có hợp đồng crypto phù hợp; hợp đồng có thanh khoản mỏng hoặc spread rộng có thể cho tín hiệu không đáng tin.
@@ -853,6 +853,9 @@ python -m pytest -q
 
 # Mặc định: dùng toàn bộ nến lịch sử OKX còn truy cập được
 python -m quant_okx.cli --bar 4H
+
+# Forecast mặc định cũng dùng toàn bộ lịch sử còn truy cập được
+python -m quant_okx.cli --forecast --bar 4H
 
 # Chỉ dùng 300 nến gần nhất khi muốn kiểm tra nhanh
 python -m quant_okx.cli --bar 4H --recent-only

@@ -350,7 +350,9 @@ def forecast_from_candles(
     one_day_expected_net_return = float(one_day["expected_net_return_after_entry_and_exit_fees_pct"])
     rust_regime = (rust_context or {}).get("regime")
     rust_risk_gate = (rust_context or {}).get("risk_gate")
-    if rust_risk_gate in {
+    if not rust_context or "error" in rust_context or not rust_regime or not rust_risk_gate:
+        scalp_status = "BLOCKED_RUST_MARKET_CONTEXT_UNAVAILABLE"
+    elif rust_risk_gate in {
         "BLOCK_NEW_ENTRY_HIGH_VOLATILITY",
         "BLOCK_NEW_ENTRY_DOWNTREND",
         "INSUFFICIENT_MODEL_COVERAGE",

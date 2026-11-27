@@ -1000,9 +1000,9 @@ class TelegramQuantBot:
             if not 1000 <= simulations <= 50000:
                 raise ValueError("Số mô phỏng phải nằm trong khoảng 1.000–50.000.")
             if asset == "ALL":
-                report = forecast_all_assets(bar=self.bar, candle_limit=self.candle_limit, simulations=simulations)
+                report = forecast_all_assets(bar=self.bar, simulations=simulations)
             else:
-                report = forecast_asset(f"{asset}-USDT", bar=self.bar, candle_limit=self.candle_limit, simulations=simulations, include_prediction_markets=True)
+                report = forecast_asset(f"{asset}-USDT", bar=self.bar, simulations=simulations, include_prediction_markets=True)
             self.send_text(chat_id, format_probability_forecast(report))
         except (ValueError, RuntimeError) as exc:
             self.send_text(chat_id, "Không tạo được dự báo xác suất:\n" + str(exc))
@@ -1013,7 +1013,7 @@ class TelegramQuantBot:
     def _run_three_ai_prompts(self, chat_id: int) -> None:
         try:
             self.send_text(chat_id, "Đang tạo dữ liệu giá, mô phỏng engine và đối chiếu thị trường dự đoán cho BTC/ETH/SOL...")
-            report = forecast_all_assets(bar=self.bar, candle_limit=self.candle_limit, simulations=6000)
+            report = forecast_all_assets(bar=self.bar, simulations=6000)
             prompts = build_three_ai_prompts(report)
             for provider, prompt in prompts.items():
                 self.send_text(chat_id, "===== PROMPT " + provider.upper() + " =====\n\n" + prompt)

@@ -35,3 +35,6 @@ Thumbs.db
 
 # Manual P2P/portfolio ledger (never commit personal account balances)
 /data/portfolio_state.json
+
+# Manual AI probability forecasts (personal research history)
+/data/ai_forecasts.jsonl

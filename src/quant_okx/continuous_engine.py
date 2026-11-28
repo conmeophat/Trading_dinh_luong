@@ -182,6 +182,8 @@ class ProcessLock:
             except FileExistsError:
                 try:
                     existing = json.loads(self.path.read_text(encoding="utf-8"))
+                    if not isinstance(existing, dict):
+                        raise ValueError("Malformed lock metadata")
                     same_host = existing.get("host") == socket.gethostname()
                     pid = int(existing.get("pid", 0))
                     alive = same_host and _pid_is_alive(pid)

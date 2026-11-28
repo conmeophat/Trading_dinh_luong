@@ -222,3 +222,19 @@ def test_invalid_local_dqn_checkpoint_fails_closed(tmp_path):
     )
     assert result["status"] == "INVALID_MODEL_FAIL_CLOSED"
     assert result["action"] == "BLOCK_NEW_ENTRY"
+
+
+
+def test_policy_loads_committed_checkpoint_when_local_model_is_missing(tmp_path, monkeypatch):
+    repo_model = tmp_path / "models" / "reinforcement" / "active.json"
+    repo_model.parent.mkdir(parents=True)
+    repo_model.write_text(json.dumps({"model": trained_model()}), encoding="utf-8")
+    monkeypatch.setattr(rl, "repository_model_path", lambda: repo_model)
+
+    result = rl.infer_active_policy(
+        market_frame(100),
+        model_path=tmp_path / "data" / "reinforcement_model.json",
+    )
+
+    assert result["status"] == "ACTIVE"
+    assert result["model_generation"] == 1

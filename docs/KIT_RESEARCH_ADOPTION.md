@@ -99,3 +99,24 @@ Repository KiT ghi license AGPL-3.0. Nhánh này **không sao chép mã nguồn,
 5. Chỉ thử nghiệm KiT checkpoint trong một adapter tùy chọn, cô lập, không phải dependency mặc định. Bắt đầu bằng inference/paper-trading trên cùng dữ liệu OKX và cùng chi phí, sau đó mới so sánh với champion.
 
 Không có thay đổi nào trong nhánh này bật giao dịch thật hoặc khẳng định lợi nhuận. Mọi mô hình mới phải vượt baseline và kiểm định ngoài mẫu trước khi được phép tác động tới khuyến nghị.
+
+
+## 6. Nâng cấp path-wise trong probability engine
+
+Đã đọc trực tiếp `kit_v1/data/features.py`, `kit_v1/data/normalize.py`, `kit_v1/infer/sampler.py`, `kit_v1/infer/postprocess.py`, `kit_v1/model/dit.py`, `kit_v1/model/block.py` và phần cấu hình KiT.
+
+Nhánh nghiên cứu bổ sung một mô phỏng độc lập theo nguyên tắc biểu diễn nến 5 chiều:
+- Python tạo gap/body/upper wick/lower wick/relative volume từ OHLCV đã đóng. Relative-volume EMA tại mỗi nến chỉ dùng volume quá khứ.
+- Rust block-bootstrap lấy mẫu vector nến 5 chiều theo block, giữ mối quan hệ giữa gap, body, râu nến và volume tương đối.
+- Hai nhánh Student-t/Gaussian sinh close-to-close return theo phân phối riêng, sau đó gắn cấu trúc gap/wick/volume shape từ nến lịch sử.
+- Tái dựng OHLC theo công thức log-ratio cho từng bước; tính path statistics từ toàn bộ chuỗi, không suy diễn drawdown từ lợi suất cuối kỳ.
+
+Các chỉ số path-wise bao gồm realized volatility theo mỗi nến, max drawdown, expected shortfall 5% của drawdown, MAE/MFE, và tỷ lệ volume/EMA mô phỏng.
+
+Bộ first-touch nghiên cứu so sánh:
+- ngưỡng mục tiêu lợi nhuận ròng +1,5% sau phí hai chiều;
+- ngưỡng bất lợi -5% gross so với giá đầu vào.
+
+Nếu high và low mô phỏng của cùng một nến cùng chạm hai ngưỡng, kết quả được đưa vào nhóm `ambiguous`, không tự phỏng đoán thứ tự. Đây chỉ là first-touch theo OHLC nến mô phỏng; không phải xác suất khớp lệnh hoặc đường đi tick thực tế.
+
+Không có thay đổi nào để DQN tự cập nhật trọng số hoặc tự tăng phân bổ theo các số liệu path mới. Cần hiệu chuẩn, benchmark và paper trading riêng trước khi cho phép số liệu mới ảnh hưởng đến risk budget.

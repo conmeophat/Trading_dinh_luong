@@ -976,7 +976,7 @@ Python `0.10.0` / Rust `0.8.0` nâng cấp bộ não từ DQN một tầng ẩn 
 
 #### Kiến trúc mạng
 
-- Đầu vào: **16 đặc trưng** lấy từ nến 1H đã đóng, gồm drawdown 48h/168h, lợi suất 1h/4h/24h/168h, volatility 24h/168h, khoảng cách EMA20h/EMA120h, độ lệch EMA, volume ratio, biên độ nến, RSI14, MACD histogram và vị trí giá trong biên độ 24h.
+- Đầu vào: **16 đặc trưng** lấy từ nến 1H đã đóng, gồm drawdown 48h/168h, lợi suất 1h/4h/24h/168h, volatility 24h/168h, khoảng cách EMA20h/EMA120h, độ lệch EMA, volume ratio, biên độ nến, RSI14, MACD histogram và vị trí giá trong biên độ 24h. Khi suy luận cần tối thiểu 180 nến 1H để có đủ cửa sổ 168 giờ.
 - Mạng dùng ba tầng ẩn ReLU **64 → 64 → 32**.
 - Nhánh Dueling tách ước lượng giá trị trạng thái `V(s)` và lợi thế hành động `A(s,a)`, sau đó ghép thành Q-value cho ba hành động: `BLOCK_NEW_ENTRY`, `ALLOW_SMALL_RESEARCH_ENTRY`, `WAIT_FOR_CONFIRMATION`.
 - Double DQN: mạng online chọn hành động kế tiếp, target network đánh giá hành động đó để giảm xu hướng phóng đại Q-value.
@@ -1003,7 +1003,7 @@ Mô hình challenger chỉ được thay thế champion nếu cùng vượt các
 
 Khi đã có champion v2, challenger còn phải:
 - Cải thiện reward trung bình so với champion ít nhất **+0,02 điểm phần trăm**.
-- Cận dưới một phía 95% của paired bootstrap trên chênh lệch reward phải lớn hơn 0.
+- Cận dưới một phía 95% của paired circular-block bootstrap trên chênh lệch reward phải lớn hơn 0; lấy mẫu theo block liên tiếp để giảm sai lệch do các cửa sổ OHLCV chồng lấn.
 
 Nếu bất kỳ cổng nào thất bại, giữ nguyên champion. Nếu không có đủ dữ liệu, không promote. Đây là bộ lọc chống suy giảm model, không phải bằng chứng lợi nhuận tương lai.
 

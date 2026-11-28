@@ -42,3 +42,7 @@ Thumbs.db
 # Forecast tracking history (contains personal model/AI forecast records)
 /data/forecast_predictions.jsonl
 /data/forecast_outcomes.jsonl
+
+# Local reinforcement-learning state (never commit account/position monitoring data)
+/data/reinforcement_model.json
+/data/reinforcement_learning_state.json

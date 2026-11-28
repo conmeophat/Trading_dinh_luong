@@ -36,6 +36,8 @@ def test_forecast_returns_probabilities_and_quantiles():
         assert summary["probability_up"] + summary["probability_down"] == pytest.approx(1.0)
         assert summary["price_quantiles_usdt"]["p10"] <= summary["price_quantiles_usdt"]["p50"]
         assert summary["price_quantiles_usdt"]["p50"] <= summary["price_quantiles_usdt"]["p90"]
+        assert summary["expected_absolute_log_return_pct"] >= 0
+        assert summary["terminal_log_return_dispersion_pct"] >= 0
 
 
 def test_simulation_limit_is_validated():

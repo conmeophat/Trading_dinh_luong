@@ -31,7 +31,7 @@ from .quant_factors import add_quant_factors, factor_snapshot
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="OKX Spot quantitative research")
-    parser.add_argument("--bar", default=None, help="1H, 4H or 1D")
+    parser.add_argument("--bar", default=None, help="Main forecast timeframe: 1H, 4H or 1D; 30S/5M/15M are loaded as supporting confirmations.")
     parser.add_argument("--limit", type=int, default=None, help="Use only the newest candles (max 300); omitted means all available history.")
     parser.add_argument("--recent-only", action="store_true", help="Force a recent-candles backtest instead of full listing history.")
     parser.add_argument("--instruments", default=None, help="Comma-separated allowed pairs")

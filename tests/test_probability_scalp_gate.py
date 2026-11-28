@@ -1,12 +1,14 @@
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
 
+from quant_okx import _rust_engine
 from quant_okx.probability_engine import (
     benner_cycle_context,
     classify_wyckoff_context,
     forecast_from_candles,
-    _distribution_summary,
 )
 
 
@@ -55,7 +57,20 @@ def test_benner_has_zero_weight_in_forecasts():
 
 
 def test_fee_adjusted_net_pnl_includes_entry_and_exit_fees():
-    summary = _distribution_summary(np.zeros(1000), 100.0, fee_rate=0.001)
+    payload = {
+        "log_returns": [0.0] * 400,
+        "current_price": 100.0,
+        "simulations": 1000,
+        "seed": 7,
+        "fee_rate": 0.001,
+        "block_length": 2,
+        "bars_per_day": 24,
+        "horizons_days": [1],
+    }
+    result = json.loads(
+        _rust_engine.probability_forecast_json(json.dumps(payload))
+    )
+    summary = result["horizons"]["1d"]["ensemble"]
     assert summary["expected_net_return_after_entry_and_exit_fees_pct"] < 0
     assert summary["probability_net_gain_at_least_1_5pct_after_fees"] < 0.01
     assert summary["round_trip_fee_rate_assumption"] == pytest.approx(0.001)

@@ -47,11 +47,11 @@ Dừng bằng Ctrl+C. Trên Windows, cần chạy trong tiến trình PowerShell
 | CONTINUOUS_ENGINE_HISTORY_LIMIT | 3000 | Số nến lịch sử tối đa mỗi forecast |
 | CONTINUOUS_ENGINE_STATE_PATH | data/continuous_engine_state.json | Cursor/heartbeat/latest forecast |
 | CONTINUOUS_ENGINE_HISTORY_PATH | data/continuous_engine_history.jsonl | Lịch sử forecast |
-| CONTINUOUS_ENGINE_TELEGRAM_NOTIFY | false | Bật gửi nhận định tự động qua Telegram |
+| CONTINUOUS_ENGINE_TELEGRAM_NOTIFY | true | Tự gửi nhận định nếu có token và ID được phép |
 | TELEGRAM_BOT_TOKEN | — | Token Telegram khi bật notification |
 | TELEGRAM_ALLOWED_USER_IDS | — | Danh sách chat/user ID được gửi báo cáo |
 
-Telegram notification là tùy chọn; forecast vẫn chạy khi không cấu hình Telegram. Nếu bật, mỗi forecast mới được gửi cho các ID đã cho phép.
+Telegram notification tự bật khi có token và danh sách ID được phép; có thể tắt bằng CONTINUOUS_ENGINE_TELEGRAM_NOTIFY=false. Nếu thiếu token/ID, forecast vẫn chạy và chỉ lưu state/history. Mỗi forecast mới được gửi cho các ID đã cho phép.
 
 ## Triển khai thật trên máy chủ
 
@@ -66,7 +66,7 @@ Thiết lập:
 - Restart policy Always.
 - Persistent volume được mount tại thư mục data của ứng dụng, để giữ cursor và lịch sử qua lần redeploy/restart.
 - CONTINUOUS_ENGINE_POLL_SECONDS=30.
-- Thêm TELEGRAM_BOT_TOKEN và TELEGRAM_ALLOWED_USER_IDS khi muốn nhận thông báo.
+- Thêm TELEGRAM_BOT_TOKEN và TELEGRAM_ALLOWED_USER_IDS để nhận thông báo; biến CONTINUOUS_ENGINE_TELEGRAM_NOTIFY=true là mặc định.
 - Giữ Telegram polling bot ở service riêng nếu đang sử dụng; không thay start command của bot bằng engine.
 
 Nếu host không có persistent volume, state có thể mất khi redeploy; worker sẽ bootstrap lại và có thể chạy forecast trùng. Nếu host ngừng hoạt động, hết quota hoặc mất kết nối OKX thì không hệ thống nào bảo đảm chạy liên tục tuyệt đối. Restart policy, heartbeat, logs và persistent volume giúp tự phục hồi nhưng không thay thế giám sát hạ tầng.

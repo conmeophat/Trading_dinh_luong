@@ -953,6 +953,7 @@ Lệnh Telegram: `/learning` để kiểm tra ngay và xem lần học gần nh�
 
 - Nếu vị thế hiện tại đang lỗ ròng từ 10% trở lên, policy hard-block mọi phân bổ mua/DCA mới cho chính tài sản đó.
 - Nếu policy không cho phép `ALLOW_SMALL_RESEARCH_ENTRY`, tài khoản không được cấp ngân sách mua mới cho tài sản đó. Nếu cho phép, phân bổ nghiên cứu bị giới hạn tối đa 10% hạn mức triển khai và tối đa 10% USDT; không tự gửi lệnh.
+- DQN hiện được áp dụng vào bước phân bổ nghiên cứu tài khoản của Telegram `/recommend`; chưa thay thế tín hiệu ở mọi lệnh `/report`, `/brain`, CLI hay backtest.
 - DQN không tự đặt lệnh, không tự DCA, không tự bán, không can thiệp vị thế đang mở và không được sửa cổng SELL yêu cầu PNL ròng tối thiểu +1,5%.
 - **Nguồn vị thế hiện tại vẫn là sổ thủ công `data/portfolio_state.json`**, không phải API tài khoản riêng tư OKX. Vì vậy bot chỉ tự phát hiện các lần mua sau khi số lượng/giá vốn đã được ghi hoặc đối soát trong sổ. Muốn phát hiện từng fill ngay sau khi mua mà không cập nhật sổ thủ công, cần bổ sung kết nối OKX API key chỉ đọc (không cấp quyền trade/withdraw).
 - Nếu bot dừng, không có giám sát định kỳ. Máy chạy bot phải hoạt động liên tục; lịch kiểm tra chỉ chạy trong Telegram long polling.

@@ -402,6 +402,54 @@ def _train_and_promote(
     return result
 
 
+def infer_active_policy(
+    candles: pd.DataFrame,
+    *,
+    model_path: str | Path,
+    position_net_return_pct: float | None = None,
+) -> dict[str, Any]:
+    """Use a promoted DQN checkpoint as a research-only new-entry gate."""
+    active_model = _load_active_model(Path(model_path))
+    if active_model is None:
+        return {"status": "NOT_TRAINED", "action": "NO_LEARNED_GATE"}
+
+    features = _feature_matrix(candles)
+    if len(features) == 0:
+        return {"status": "UNAVAILABLE", "action": "BLOCK_NEW_ENTRY"}
+    state = features[-1].copy()
+    if position_net_return_pct is not None:
+        state[0] = float(np.clip(position_net_return_pct / 10.0, -10.0, 10.0))
+    prediction = json.loads(_rust_engine.predict_reinforcement_json(
+        json.dumps(
+            {"model": active_model, "state": state.tolist()},
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+    ))
+    action = str(prediction["action"])
+    if position_net_return_pct is not None and position_net_return_pct <= LOSS_TRIGGER_PCT:
+        return {
+            "status": "HARD_BLOCK_DURING_DEEP_LOSS",
+            "action": "BLOCK_NEW_ENTRY",
+            "model_action_before_safety_gate": action,
+            "model_generation": prediction["model_generation"],
+            "q_values": prediction["q_values"],
+            "position_net_return_pct": round(position_net_return_pct, 4),
+            "reason": "Vị thế đang lỗ ròng từ 10% trở lên; khóa mọi phân bổ mua/DCA mới cho tài sản này.",
+        }
+    return {
+        "status": "ACTIVE",
+        "action": action,
+        "model_generation": prediction["model_generation"],
+        "q_values": prediction["q_values"],
+        "position_net_return_pct": (
+            round(position_net_return_pct, 4)
+            if position_net_return_pct is not None else None
+        ),
+        "reason": "DQN chỉ lọc cơ hội mua nghiên cứu mới; không tự gửi lệnh.",
+    }
+
+
 def check_positions_and_learn(
     store: PortfolioStore | None = None,
     *,

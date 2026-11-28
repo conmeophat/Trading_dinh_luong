@@ -144,3 +144,28 @@ def test_supporting_30s_requests_one_second_history_and_marks_short_lookback(mon
     assert len(result) == 4
     assert result.attrs["source_bar"] == "1s"
     assert result.attrs["history_mode"] == "recent_1s_resampled_30s"
+
+
+def test_public_ticker_returns_latest_last_price(monkeypatch):
+    client = OKXPublicClient()
+    monkeypatch.setattr(
+        client,
+        "_get",
+        lambda path, params: {"data": [{"instId": "BTC-USDT", "last": "65000.5"}]},
+    )
+    assert client.get_last_price("BTC-USDT") == 65000.5
+
+
+def test_public_ticker_rejects_non_finite_last_price(monkeypatch):
+    client = OKXPublicClient()
+    monkeypatch.setattr(
+        client,
+        "_get",
+        lambda path, params: {"data": [{"instId": "BTC-USDT", "last": "NaN"}]},
+    )
+    try:
+        client.get_last_price("BTC-USDT")
+    except Exception as exc:
+        assert "không hợp lệ" in str(exc)
+    else:
+        raise AssertionError("Expected non-finite ticker price to be rejected")

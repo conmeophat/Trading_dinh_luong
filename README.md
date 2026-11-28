@@ -923,7 +923,7 @@ Python **0.9.0** / Rust **0.7.0** bổ sung bộ học tăng cường DQN native
 - Telegram bot kiểm tra sổ vị thế mỗi 5 phút khi `run_forever()` đang hoạt động.
 - Giá hiện tại lấy từ public OKX ticker. PNL ròng ước tính tính cả phí mua và phí bán theo cấu hình `OKX_FEE_RATE`.
 - Khi vị thế trong sổ tài sản có PNL ròng **<= -10%**, hệ thống tạo một sự kiện học cho định danh vị thế đó. Một vị thế chỉ kích hoạt một lần trong một đợt giảm; nếu phục hồi lên trên **-8%**, bộ đếm được đặt lại. Nếu dữ liệu chưa đủ hoặc kiểm định thất bại, có thể thử lại sau 6 giờ.
-- Dữ liệu huấn luyện lấy nến Spot 1H công khai của BTC/ETH/SOL, tối đa 3.000 nến mỗi tài sản. Tạo các trạng thái mô phỏng vị thế nắm giữ 7 ngày, có mức giảm ít nhất 8%, rồi sinh reward cho ba hành động: `BLOCK_NEW_ENTRY`, `ALLOW_SMALL_RESEARCH_ENTRY`, `WAIT_FOR_CONFIRMATION`.
+- Dữ liệu huấn luyện lấy nến Spot 1H công khai của BTC/ETH/SOL, tối đa 3.000 nến mỗi tài sản. Episode chỉ được chọn khi một vị thế mô phỏng 7 ngày giảm ít nhất 8%; vector đầu vào của DQN vẫn là đặc trưng thị trường 1H (cùng định nghĩa ở huấn luyện và suy luận). Sau đó sinh reward cho ba hành động: `BLOCK_NEW_ENTRY`, `ALLOW_SMALL_RESEARCH_ENTRY`, `WAIT_FOR_CONFIRMATION`.
 - Tập dữ liệu chia theo thời gian: 80% trước dùng để huấn luyện, phần sau dùng kiểm định walk-forward; có khoảng embargo 6 giờ để tránh reward horizon ở tập huấn luyện chồng lấn với tập kiểm định.
 
 #### Điều kiện tự động nâng phiên bản

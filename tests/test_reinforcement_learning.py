@@ -20,7 +20,7 @@ class FakeTickerClient:
 
 def market_frame(count: int = 600) -> pd.DataFrame:
     index = np.arange(count, dtype=np.float64)
-    close = 100.0 * np.exp(-0.0001 * index + 0.15 * np.sin(index / 25.0))
+    close = 100.0 * np.exp(-0.0010 * index + 0.05 * np.sin(index / 25.0))
     return pd.DataFrame({
         "timestamp": pd.date_range("2026-01-01", periods=count, freq="h", tz="UTC"),
         "open": close * 0.999,

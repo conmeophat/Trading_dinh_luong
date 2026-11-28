@@ -230,6 +230,7 @@ def _make_episodes(
                 "timestamp": timestamp.isoformat() if pd.notna(timestamp) else str(index),
                 "state": state.tolist(),
                 "next_state": next_state.tolist(),
+                "done": next_index + horizon >= len(frame) - 1,
                 "rewards": [0.0, allow_reward, wait_reward],
             })
     episodes.sort(key=lambda item: item["timestamp"])
@@ -245,7 +246,7 @@ def _rust_experiences(episodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "action": action,
                 "reward": reward,
                 "next_state": episode["next_state"],
-                "done": False,
+                "done": bool(episode.get("done", False)),
             })
     return result
 
@@ -544,16 +545,20 @@ def infer_active_policy(
 ) -> dict[str, Any]:
     """Use a promoted DQN checkpoint as a research-only new-entry gate."""
     selected_path = Path(model_path)
-    if not selected_path.exists():
-        selected_path = repository_model_path()
-    if not selected_path.exists():
-        return {"status": "NOT_TRAINED", "action": "NO_LEARNED_GATE"}
+    repository_path = repository_model_path()
     active_model = _load_active_model(selected_path)
+    if active_model is None and repository_path != selected_path:
+        active_model = _load_active_model(repository_path)
+        if active_model is not None:
+            selected_path = repository_path
     if active_model is None:
+        any_checkpoint_exists = selected_path.exists() or repository_path.exists()
+        if not any_checkpoint_exists:
+            return {"status": "NOT_TRAINED", "action": "NO_LEARNED_GATE"}
         return {
             "status": "INVALID_MODEL_FAIL_CLOSED",
             "action": "BLOCK_NEW_ENTRY",
-            "reason": "Checkpoint DQN không đọc/kiểm định được; khóa mua mới cho đến khi mô hình hợp lệ.",
+            "reason": "Không tìm được checkpoint DQN v2 hợp lệ; khóa mua mới cho đến khi có mô hình tương thích.",
         }
     if len(candles) < 60:
         return {

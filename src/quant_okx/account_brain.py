@@ -16,7 +16,7 @@ from .config import ALLOWED_INSTRUMENTS, load_settings
 from .okx_client import OKXPublicClient
 from .portfolio_brain import evaluate_portfolio_brain
 from .portfolio_store import ASSETS, PortfolioStore
-from .reinforcement_learning import infer_active_policy
+from .reinforcement_learning import has_active_model, infer_active_policy
 
 
 def analyze_account_portfolio(
@@ -90,7 +90,7 @@ def analyze_account_portfolio(
                 "status": "NOT_TRAINED",
                 "action": "NO_LEARNED_GATE",
             }
-            if model_path.exists():
+            if has_active_model(model_path):
                 try:
                     rl_candles = client.get_history_candles(
                         instrument, "1H", limit=300, closed_only=True

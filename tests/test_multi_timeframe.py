@@ -23,26 +23,11 @@ class FakeClient:
 def test_intraday_confirmation_weights_15m_more_than_5m_and_30s(monkeypatch):
     scores = {"30S": 25.0, "5M": 20.0, "15M": 10.0}
 
-    def fake_brain(candles, available_cash, *, fee_rate, max_deploy_pct):
-        timeframe = "30S" if candles["timestamp"].iloc[0].minute == 0 else "5M"
-        # Identify 15M via the timestamp seconds to keep the fixture deterministic.
-        timeframe = getattr(candles, "test_timeframe", timeframe)
-        score = scores[timeframe]
-        regime = "bull_trend" if timeframe in {"30S", "5M"} else "range_or_transition"
-        return {"quant": {
-            "composite_score": score,
-            "confidence_pct": 70.0,
-            "action": "BUY" if regime == "bull_trend" else "HOLD",
-            "regime": regime,
-            "risk_gate": "ALLOW_RESEARCH_ONLY",
-        }}
-
     original = FakeClient.get_supporting_candles
 
     def tagged(self, instrument, timeframe, *, limit):
         frame = original(self, instrument, timeframe, limit=limit)
-        frame.attrs["test_timeframe"] = timeframe
-        # pandas attrs do not live on the frame itself; score by last open marker.
+        # Use an OHLC marker to select deterministic fake Quant results.
         frame["open"] = {"30S": 30.0, "5M": 5.0, "15M": 15.0}[timeframe]
         return frame
 

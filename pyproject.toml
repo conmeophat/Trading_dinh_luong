@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "quant-okx-spot"
-version = "0.11.0"
+version = "0.12.0"
 description = "Rust-powered quantitative research, scenario probability forecasting and backtesting engine for OKX BTC, ETH and SOL Spot"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -17,6 +17,7 @@ dependencies = [
 
 [project.scripts]
 quant-okx-telegram = "quant_okx.telegram_bot:main"
+quant-okx-engine = "quant_okx.continuous_engine:main"
 
 [project.optional-dependencies]
 dev = [

@@ -336,7 +336,7 @@ def _clear_retry(state: dict[str, Any], key: str) -> None:
 
 
 def _telegram_notify(summary: dict[str, Any]) -> None:
-    enabled = os.getenv("CONTINUOUS_ENGINE_TELEGRAM_NOTIFY", "false").strip().lower()
+    enabled = os.getenv("CONTINUOUS_ENGINE_TELEGRAM_NOTIFY", "true").strip().lower()
     if enabled not in {"1", "true", "yes", "on"}:
         return
     token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
@@ -346,7 +346,7 @@ def _telegram_notify(summary: dict[str, Any]) -> None:
         if item.strip()
     ]
     if not token or not chat_ids:
-        LOG.warning("Bật Telegram notify nhưng chưa cấu hình token/allowed user IDs.")
+        LOG.info("Chưa cấu hình Telegram; forecast vẫn được lưu tự động trên máy chủ.")
         return
 
     p_up = summary.get("probability_up_1d_pct")
@@ -649,29 +649,44 @@ def main(argv: list[str] | None = None) -> None:
 
     lock_path = engine.state_path.with_suffix(engine.state_path.suffix + ".lock")
     with ProcessLock(lock_path):
+        state = load_state(engine.state_path)
+        state["status"] = "RUNNING"
+        state["worker_started_at"] = _iso(_utc_now())
+        state.pop("stopped_at", None)
+        save_state(state, engine.state_path)
         LOG.info(
             "Continuous Quant Engine running | instruments=%s | bars=%s | poll=%ss",
             ",".join(engine.instruments),
             ",".join(engine.bars),
             engine.poll_seconds,
         )
-        while not stopping["requested"]:
-            cycle_started = time.monotonic()
+        try:
+            while not stopping["requested"]:
+                cycle_started = time.monotonic()
+                try:
+                    result = engine.run_cycle()
+                    LOG.info(
+                        "Cycle %s: success=%s skipped=%s failures=%s",
+                        result["cycle"],
+                        result["successes"],
+                        result["skipped"],
+                        result["failures"],
+                    )
+                except Exception:
+                    LOG.exception("Lỗi cấp chu kỳ; tiến trình vẫn tiếp tục.")
+                if stopping["requested"]:
+                    break
+                elapsed = time.monotonic() - cycle_started
+                time.sleep(max(1.0, engine.poll_seconds - elapsed))
+        finally:
             try:
-                result = engine.run_cycle()
-                LOG.info(
-                    "Cycle %s: success=%s skipped=%s failures=%s",
-                    result["cycle"],
-                    result["successes"],
-                    result["skipped"],
-                    result["failures"],
-                )
+                state = load_state(engine.state_path)
+                state["status"] = "STOPPED"
+                state["stopped_at"] = _iso(_utc_now())
+                state["last_heartbeat_at"] = state["stopped_at"]
+                save_state(state, engine.state_path)
             except Exception:
-                LOG.exception("Lỗi cấp chu kỳ; tiến trình vẫn tiếp tục.")
-            if stopping["requested"]:
-                break
-            elapsed = time.monotonic() - cycle_started
-            time.sleep(max(1.0, engine.poll_seconds - elapsed))
+                LOG.exception("Không thể ghi trạng thái STOPPED khi thoát.")
 
 
 if __name__ == "__main__":

@@ -46,3 +46,9 @@ Thumbs.db
 # Local reinforcement-learning state (never commit account/position monitoring data)
 /data/reinforcement_model.json
 /data/reinforcement_learning_state.json
+
+
+# Continuous forecast worker state and history (runtime data; keep out of Git)
+data/continuous_engine_state.json
+data/continuous_engine_state.json.lock
+data/continuous_engine_history.jsonl

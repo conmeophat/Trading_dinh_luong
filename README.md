@@ -883,7 +883,7 @@ Mục tiêu tuần >20% trong backtest hiện là scorecard mark-to-market **the
 
 ### 11. Rust Probability Engine v2
 
-Từ phiên bản Python **0.8.0** / Rust **0.6.0**, toàn bộ mô phỏng Monte Carlo trong forecast được thực thi bởi extension native Rust (`probability_forecast_json`); Python chỉ làm sạch nến, tạo chuỗi log-return, truyền cấu hình và định dạng báo cáo. Nếu extension Rust không có hoặc lỗi, forecast dừng với lỗi rõ ràng, không âm thầm quay lại mô phỏng NumPy.
+Từ phiên bản Python **0.8.1** / Rust **0.6.0**, toàn bộ mô phỏng Monte Carlo trong forecast được thực thi bởi extension native Rust (`probability_forecast_json`); Python chỉ làm sạch nến, tạo chuỗi log-return, truyền cấu hình và định dạng báo cáo. Nếu extension Rust không có hoặc lỗi, forecast dừng với lỗi rõ ràng, không âm thầm quay lại mô phỏng NumPy.
 
 Lõi Rust hiện có:
 - **50% Circular Block Bootstrap** để giữ một phần cấu trúc phụ thuộc theo cụm của suất sinh lợi lịch sử.

@@ -97,7 +97,7 @@ def test_historical_episodes_cover_market_states_and_create_three_action_experie
     assert {item["action"] for item in experiences} == {0, 1, 2}
     assert all(len(item["state"]) == 16 for item in experiences)
     assert all(
-        item["done"] is (item["action"] == 0 or episodes[index // 3]["done"])
+        item["done"] is episodes[index // 3]["done"]
         for index, item in enumerate(experiences)
     )
 

@@ -27,7 +27,7 @@ def test_forecast_returns_probabilities_and_quantiles():
     assert result["calibration"]["status"] == "NOT_CALIBRATED"
     assert result["instrument"] == "BTC-USDT"
     assert result["probability_engine"]["engine"] == "rust"
-    assert result["probability_engine"]["algorithm"] == "rust_monte_carlo_ensemble_v2"
+    assert result["probability_engine"]["algorithm"] == "rust_monte_carlo_ohlc_path_ensemble_v3"
     assert set(result["horizons"]) == {"1d", "7d", "30d", "90d"}
     for horizon in result["horizons"].values():
         summary = horizon["ensemble"]
@@ -38,6 +38,17 @@ def test_forecast_returns_probabilities_and_quantiles():
         assert summary["price_quantiles_usdt"]["p50"] <= summary["price_quantiles_usdt"]["p90"]
         assert summary["expected_absolute_log_return_pct"] >= 0
         assert summary["terminal_log_return_dispersion_pct"] >= 0
+        risk = summary["path_risk"]
+        assert risk["max_drawdown_p95_pct"] >= risk["max_drawdown_p50_pct"]
+        assert risk["mean_realized_volatility_per_bar_pct"] >= 0
+        barrier_total = (
+            risk["probability_net_target_1_5pct_before_gross_adverse_5pct"]
+            + risk["probability_gross_adverse_5pct_before_net_target_1_5pct"]
+            + risk["probability_both_barriers_touched_same_bar"]
+            + risk["probability_no_barrier_touch"]
+        )
+        assert barrier_total == pytest.approx(1.0, abs=1e-8)
+        assert "same_bar_double_touch_is_ambiguous" in risk["barrier_method"]
 
 
 def test_simulation_limit_is_validated():
@@ -85,3 +96,11 @@ def test_forecast_blocks_scalp_when_lower_timeframe_confirmation_is_incomplete(m
     )
 
     assert result["scalp_gate"]["status"] == "BLOCKED_INTRADAY_CONFIRMATION_UNAVAILABLE"
+
+
+
+def test_forecast_rejects_invalid_ohlc_geometry():
+    frame = candles()
+    frame.loc[10, "high"] = frame.loc[10, "close"] * 0.9
+    with pytest.raises(ValueError, match="OHLCV hợp lệ"):
+        forecast_from_candles(frame, "BTC-USDT", "4H", simulations=1000, seed=23)

@@ -163,3 +163,49 @@ def test_github_model_publisher_does_not_claim_sync_without_token(monkeypatch):
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
     status = rl._publish_model_to_github({"model": {"generation": 1}})
     assert status == "LOCAL_MODEL_ACTIVE_GITHUB_TOKEN_NOT_CONFIGURED"
+
+
+
+def test_github_publisher_creates_only_the_configured_model_artifact(monkeypatch):
+    class FakeResponse:
+        def __init__(self, status_code, payload=None):
+            self.status_code = status_code
+            self._payload = payload or {}
+
+        def json(self):
+            return self._payload
+
+    class FakeHttpClient:
+        def __init__(self, timeout, headers):
+            self.headers = headers
+            self.put_url = None
+            self.put_payload = None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, traceback):
+            return False
+
+        def get(self, url):
+            self.get_url = url
+            return FakeResponse(404)
+
+        def put(self, url, json):
+            self.put_url = url
+            self.put_payload = json
+            assert json["branch"] == "main"
+            assert json["sha"] is None if "sha" in json else True
+            return FakeResponse(201)
+
+    fake_client = FakeHttpClient(timeout=20.0, headers={})
+    monkeypatch.setenv("GITHUB_TOKEN", "test-token-never-real")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "conmeophat/Trading_dinh_luong")
+    monkeypatch.setenv("RL_GITHUB_MODEL_PATH", "models/reinforcement/active.json")
+    monkeypatch.setattr(rl.httpx, "Client", lambda timeout, headers: fake_client)
+
+    result = rl._publish_model_to_github({"model": {"generation": 3}})
+
+    assert result == "GITHUB_MODEL_PUBLISHED"
+    assert fake_client.put_url.endswith("/contents/models/reinforcement/active.json")
+    assert fake_client.put_payload["message"].endswith("3")

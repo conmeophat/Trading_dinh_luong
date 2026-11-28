@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "quant-okx-spot"
-version = "0.8.0"
+version = "0.8.1"
 description = "Rust-powered quantitative research, scenario probability forecasting and backtesting engine for OKX BTC, ETH and SOL Spot"
 readme = "README.md"
 requires-python = ">=3.11"

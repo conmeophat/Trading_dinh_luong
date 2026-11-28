@@ -1,0 +1,165 @@
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pandas as pd
+
+from quant_okx import _rust_engine
+from quant_okx.portfolio_store import PortfolioStore
+from quant_okx import reinforcement_learning as rl
+
+
+class FakeTickerClient:
+    def __init__(self, price: float):
+        self.price = price
+
+    def get_last_price(self, instrument: str) -> float:
+        return self.price
+
+
+def market_frame(count: int = 600) -> pd.DataFrame:
+    index = np.arange(count, dtype=np.float64)
+    close = 100.0 * np.exp(-0.0001 * index + 0.15 * np.sin(index / 25.0))
+    return pd.DataFrame({
+        "timestamp": pd.date_range("2026-01-01", periods=count, freq="h", tz="UTC"),
+        "open": close * 0.999,
+        "high": close * 1.003,
+        "low": close * 0.997,
+        "close": close,
+        "volume": 1000.0 + 150.0 * np.sin(index / 7.0),
+    })
+
+
+def trained_model() -> dict:
+    samples = []
+    for index in range(120):
+        state = [-1.0, 0.1, -0.2, 0.3, 0.4, -0.1, 0.2, 0.3]
+        next_state = [-0.9, 0.2, -0.1, 0.4, 0.3, 0.0, 0.1, 0.2]
+        for action, reward in ((0, 0.0), (1, 0.5), (2, 0.1)):
+            samples.append({
+                "state": state,
+                "action": action,
+                "reward": reward,
+                "next_state": next_state,
+                "done": action == 0,
+            })
+    result = json.loads(_rust_engine.train_reinforcement_model_json(json.dumps({
+        "experiences": samples,
+        "epochs": 10,
+        "seed": 19,
+        "initial_model": None,
+    })))
+    return result["model"]
+
+
+def test_feature_matrix_is_bounded_finite_and_has_eight_features():
+    features = rl._feature_matrix(market_frame())
+    assert features.shape == (600, 8)
+    assert np.isfinite(features).all()
+    assert np.max(np.abs(features)) <= 10.0
+
+
+def test_historical_loss_episodes_create_three_action_experiences():
+    episodes = rl._make_episodes({"BTC": market_frame()}, fee_rate=0.001)
+    assert len(episodes) >= 20
+    experiences = rl._rust_experiences(episodes)
+    assert len(experiences) == len(episodes) * 3
+    assert {item["action"] for item in experiences} == {0, 1, 2}
+    assert all(len(item["state"]) == 8 for item in experiences)
+
+
+def test_validation_gate_rejects_policy_with_negative_holdout_reward():
+    passed, reason = rl._promote_validation({
+        "episodes": 30,
+        "mean_reward_pct": -0.2,
+        "p05_reward_pct": -1.0,
+        "non_block_action_rate": 0.5,
+    })
+    assert not passed
+    assert reason == "POLICY_DID_NOT_BEAT_BLOCK_NEW_ENTRY_BASELINE"
+
+
+def test_active_dqn_has_hard_block_when_existing_position_loss_reaches_ten_percent(tmp_path):
+    model_path = tmp_path / "reinforcement_model.json"
+    document = {"model": trained_model()}
+    rl._atomic_json(model_path, document)
+
+    result = rl.infer_active_policy(
+        market_frame(100),
+        model_path=model_path,
+        position_net_return_pct=-10.5,
+    )
+
+    assert result["status"] == "HARD_BLOCK_DURING_DEEP_LOSS"
+    assert result["action"] == "BLOCK_NEW_ENTRY"
+    assert result["model_action_before_safety_gate"] in rl.ACTION_NAMES
+
+
+def test_loss_trigger_trains_once_per_position_until_recovery(tmp_path, monkeypatch):
+    store = PortfolioStore(tmp_path / "portfolio.json")
+    store.set_balances(
+        usdt="200",
+        holdings={
+            "BTC": {"quantity": "1", "average_entry_price_usdt": "100"},
+            "ETH": {"quantity": "0", "average_entry_price_usdt": "0"},
+            "SOL": {"quantity": "0", "average_entry_price_usdt": "0"},
+        },
+    )
+    calls = []
+
+    def fake_train(client, *, model_path, fee_rate):
+        calls.append((str(model_path), fee_rate))
+        return {
+            "status": "PROMOTED",
+            "reason": "WALK_FORWARD_VALIDATION_PASSED",
+            "validation": {"mean_reward_pct": 0.2},
+            "github_sync": "LOCAL_ONLY_GITHUB_TOKEN_NOT_CONFIGURED",
+        }
+
+    monkeypatch.setattr(rl, "_train_and_promote", fake_train)
+    client = FakeTickerClient(89.0)
+
+    first = rl.check_positions_and_learn(store, client=client)
+    second = rl.check_positions_and_learn(store, client=client)
+
+    assert len(calls) == 1
+    assert len(first["triggered_learning_events"]) == 1
+    assert first["triggered_learning_events"][0]["learning"]["status"] == "PROMOTED"
+    assert second["triggered_learning_events"] == []
+    assert second["positions"][0]["status"] == "MODEL_ALREADY_PROMOTED_FOR_THIS_POSITION"
+
+
+def test_loss_trigger_can_run_again_after_position_recovers_above_reset_level(tmp_path, monkeypatch):
+    store = PortfolioStore(tmp_path / "portfolio.json")
+    store.set_balances(
+        usdt="200",
+        holdings={
+            "BTC": {"quantity": "1", "average_entry_price_usdt": "100"},
+            "ETH": {"quantity": "0", "average_entry_price_usdt": "0"},
+            "SOL": {"quantity": "0", "average_entry_price_usdt": "0"},
+        },
+    )
+    calls = []
+
+    def fake_train(client, *, model_path, fee_rate):
+        calls.append(1)
+        return {"status": "PROMOTED", "reason": "ok", "validation": {}}
+
+    monkeypatch.setattr(rl, "_train_and_promote", fake_train)
+    client = FakeTickerClient(89.0)
+    rl.check_positions_and_learn(store, client=client)
+    client.price = 95.0
+    recovery = rl.check_positions_and_learn(store, client=client)
+    client.price = 89.0
+    retrigger = rl.check_positions_and_learn(store, client=client)
+
+    assert recovery["positions"][0]["status"] == "MONITORING"
+    assert len(calls) == 2
+    assert len(retrigger["triggered_learning_events"]) == 1
+
+
+def test_github_model_publisher_does_not_claim_sync_without_token(monkeypatch):
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    status = rl._publish_model_to_github({"model": {"generation": 1}})
+    assert status == "LOCAL_MODEL_ACTIVE_GITHUB_TOKEN_NOT_CONFIGURED"

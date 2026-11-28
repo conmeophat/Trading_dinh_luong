@@ -4,7 +4,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use serde::{Deserialize, Serialize};
 
-pub const INPUT_SIZE: usize = 8;
+pub const INPUT_SIZE: usize = 16;
 pub const HIDDEN_SIZE: usize = 64;
 pub const HIDDEN2_SIZE: usize = 64;
 pub const HIDDEN3_SIZE: usize = 32;
@@ -240,7 +240,7 @@ fn new_model(seed: u64, generation: u64) -> QNetwork {
 
 fn forward(model: &QNetwork, state: &[f64]) -> Result<ForwardPass, String> {
     if state.len() != INPUT_SIZE || state.iter().any(|value| !value.is_finite() || value.abs() > 20.0) {
-        return Err("State DQN phải có đúng 8 đặc trưng hữu hạn trong [-20, 20].".to_string());
+        return Err("State DQN phải có đúng 16 đặc trưng hữu hạn trong [-20, 20].".to_string());
     }
     let z1: Vec<f64> = (0..HIDDEN_SIZE).map(|i| {
         model.b1[i] + model.w1[i].iter().zip(state.iter())
@@ -424,28 +424,6 @@ fn train(input: TrainInput) -> Result<TrainOutput, String> {
             let beta = IMPORTANCE_BETA_START + (1.0 - IMPORTANCE_BETA_START) * beta_progress;
             let importance = (probability * priorities.len() as f64).powf(-beta).clamp(0.0, 1.0);
 
-            // Compute all shared-layer deltas before mutating the weights.
-            let derivative = td_error.clamp(-1.0, 1.0) * importance;
-            let mut advantage_gradient = vec![0.0; ACTION_COUNT];
-            for index in 0..ACTION_COUNT {
-                advantage_gradient[index] = derivative * (
-                    if index == sample.action { 1.0 } else { 0.0 } - 1.0 / ACTION_COUNT as f64
-                );
-            }
-            let mut delta3 = vec![0.0; HIDDEN3_SIZE];
-            for index in 0..HIDDEN3_SIZE {
-                let mut gradient = model.w_value[index] * derivative;
-                for action_index in 0..ACTION_COUNT {
-                    gradient += model.w_advantage[action_index][index] * advantage_gradient[action_index];
-                }
-                delta3[index] = if current.z3[index] > 0.0 { gradient.clamp(-GRADIENT_CLIP, GRADIENT_CLIP) } else { 0.0 };
-            }
-            let mut delta2 = vec![0.0; HIDDEN2_SIZE];
-            for index in 0..HIDDEN2_SIZE {
-                let gradient = (0..HIDDEN3_SIZE)
-                    .map(|next| model.w3[next][index] * delta3[next]).sum::<f64>();
-                delta2[index] = if current.z2[index] > 0.0 { gradient.clamp(-GRADIENT_CLIP, GRADIENT_CLIP) } else { 0.0 };
-            }
             apply_gradient(&mut model, &current, &sample.state, sample.action, td_error, importance);
             priorities[sample_index] = (td_error.abs() + PRIORITY_EPSILON).clamp(PRIORITY_EPSILON, 100.0);
 
@@ -477,7 +455,7 @@ fn train(input: TrainInput) -> Result<TrainOutput, String> {
             importance_sampling_beta_start: IMPORTANCE_BETA_START,
             target_sync_interval: TARGET_SYNC_INTERVAL,
             gradient_clip: GRADIENT_CLIP,
-            architecture: "8-input / 64-64-32 shared torso / dueling value-advantage heads".to_string(),
+            architecture: "16-input / 64-64-32 shared torso / dueling value-advantage heads".to_string(),
             algorithm: "double_dueling_dqn_prioritized_replay_huber_v2".to_string(),
             model_generation: model.generation,
             action_names: ACTION_NAMES.iter().map(|value| value.to_string()).collect(),
@@ -521,8 +499,10 @@ mod tests {
         let mut values = Vec::new();
         for index in 0..120 {
             let drawdown = -0.1 - (index % 15) as f64 * 0.01;
-            let state = vec![drawdown, 0.1, -0.2, 0.3, 0.4, -0.1, 0.2, 0.3];
-            let next_state = vec![drawdown * 0.9, 0.2, -0.1, 0.4, 0.3, 0.0, 0.1, 0.2];
+            let state: Vec<f64> = (0..INPUT_SIZE)
+                .map(|feature| if feature == 0 { drawdown } else { (feature as f64 - 7.0) * 0.01 })
+                .collect();
+            let next_state: Vec<f64> = state.iter().map(|value| value * 0.9).collect();
             for action in 0..ACTION_COUNT {
                 values.push(Experience {
                     state: state.clone(),

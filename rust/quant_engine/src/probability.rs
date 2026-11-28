@@ -391,14 +391,16 @@ fn sample_path_summaries(
             let sampled = candle_features[sampled_index];
 
             let (gap, body) = match model {
-                MODEL_BOOTSTRAP => (
-                    sampled[0].clamp(-0.70, 0.70),
-                    (sampled[1] + drift - mean).clamp(-0.70, 0.70),
-                ),
+                MODEL_BOOTSTRAP => {
+                    let generated_return = (sampled[0] + sampled[1] + drift - mean)
+                        .clamp(-0.70, 0.70);
+                    let gap = sampled[0].clamp(-0.70, 0.70);
+                    (gap, generated_return - gap)
+                },
                 MODEL_STUDENT_T => {
                     let generated_return = (drift + sigma * sample_student_t(rng)).clamp(-0.70, 0.70);
                     let gap = sampled[0].clamp(-0.70, 0.70);
-                    (gap, (generated_return - gap).clamp(-0.70, 0.70))
+                    (gap, generated_return - gap)
                 }
                 MODEL_GAUSSIAN => {
                     let generated_return = (drift + sigma * rng.standard_normal()).clamp(-0.70, 0.70);
@@ -705,6 +707,34 @@ mod tests {
         assert_eq!(risk.probability_no_barrier_touch, 0.25);
         assert!(risk.max_drawdown_p95_pct >= risk.max_drawdown_p50_pct);
         assert!(risk.expected_shortfall_5pct_max_drawdown_pct >= risk.max_drawdown_p95_pct);
+    }
+
+    #[test]
+    fn candle_features_must_match_their_close_to_close_returns() {
+        let mut input = test_input(11);
+        input.candle_features[0][1] += 0.01;
+        assert!(validate_input(&input).is_err());
+    }
+
+    #[test]
+    fn sampled_ohlc_path_detects_target_adverse_and_ambiguous_bars() {
+        let returns = [0.0_f64];
+        let make_path = |feature: [f64; 5], seed: u64| {
+            let mut rng = SplitMix64::new(seed);
+            sample_path_summaries(
+                &[feature], &returns, 0.0, 0.001, 1, 1,
+                MODEL_BOOTSTRAP, 1, 0.0, &mut rng,
+            )
+        };
+
+        let target = make_path([0.0, 0.0, 0.02, 0.0, 0.0], 1);
+        assert!(matches!(target[0].barrier_outcome, BarrierOutcome::NetTargetFirst));
+
+        let adverse = make_path([0.0, 0.0, 0.0, 0.06, 0.0], 2);
+        assert!(matches!(adverse[0].barrier_outcome, BarrierOutcome::GrossAdverseFirst));
+
+        let ambiguous = make_path([0.0, 0.0, 0.02, 0.06, 0.0], 3);
+        assert!(matches!(ambiguous[0].barrier_outcome, BarrierOutcome::BothTouchedSameBar));
     }
 
     #[test]

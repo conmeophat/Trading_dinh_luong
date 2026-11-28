@@ -183,7 +183,10 @@ def forecast_from_candles(
         & np.isfinite(volume) & (o > 0) & (h > 0) & (l > 0) & (close > 0)
         & (volume >= 0) & (h >= np.maximum(o, close)) & (l <= np.minimum(o, close))
     )
-    frame = frame.loc[valid].reset_index(drop=True)
+    if not bool(np.all(valid)):
+        raise ValueError("Dữ liệu OHLCV chứa nến lỗi, không hữu hạn hoặc high/low không khớp open/close.")
+    frame = frame.reset_index(drop=True)
+    candles = frame
     o = frame["open"].to_numpy(dtype=float)
     h = frame["high"].to_numpy(dtype=float)
     l = frame["low"].to_numpy(dtype=float)

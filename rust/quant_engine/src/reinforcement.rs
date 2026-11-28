@@ -124,8 +124,7 @@ impl DeterministicRng {
         ((self.next_u64() >> 11) as f64 + 0.5) / 9_007_199_254_740_992.0
     }
 
-    fn weighted_index(&mut self, priorities: &[f64]) -> usize {
-        let total = priorities.iter().map(|value| value.powf(PRIORITY_ALPHA)).sum::<f64>();
+    fn weighted_index(&mut self, priorities: &[f64], total: f64) -> usize {
         if !total.is_finite() || total <= 0.0 {
             return (self.unit() * priorities.len() as f64) as usize;
         }
@@ -389,6 +388,7 @@ fn train(input: TrainInput) -> Result<TrainOutput, String> {
     let mut target = model.clone();
     let mut rng = DeterministicRng::new(input.seed ^ 0xD1B54A32D192ED03);
     let mut priorities = vec![1.0_f64; input.experiences.len()];
+    let mut priority_mass = priorities.len() as f64;
     let steps_per_epoch = input.experiences.len().min(256).max(100);
     let total_updates = input.epochs * steps_per_epoch;
     let mut updates = 0_usize;
@@ -398,7 +398,7 @@ fn train(input: TrainInput) -> Result<TrainOutput, String> {
 
     for _epoch in 0..input.epochs {
         for _step in 0..steps_per_epoch {
-            let sample_index = rng.weighted_index(&priorities);
+            let sample_index = rng.weighted_index(&priorities, priority_mass);
             let sample = &input.experiences[sample_index];
             let current = forward(&model, &sample.state)?;
             let expected = if sample.done {
@@ -414,9 +414,8 @@ fn train(input: TrainInput) -> Result<TrainOutput, String> {
             };
             let td_error = current.q_values[sample.action] - expected;
             let loss = huber_loss(td_error);
-            let probability_sum = priorities.iter().map(|value| value.powf(PRIORITY_ALPHA)).sum::<f64>();
-            let probability = if probability_sum > 0.0 {
-                priorities[sample_index].powf(PRIORITY_ALPHA) / probability_sum
+            let probability = if priority_mass > 0.0 {
+                priorities[sample_index].powf(PRIORITY_ALPHA) / priority_mass
             } else {
                 1.0 / priorities.len() as f64
             };
@@ -425,7 +424,10 @@ fn train(input: TrainInput) -> Result<TrainOutput, String> {
             let importance = (probability * priorities.len() as f64).powf(-beta).clamp(0.0, 1.0);
 
             apply_gradient(&mut model, &current, &sample.state, sample.action, td_error, importance);
-            priorities[sample_index] = (td_error.abs() + PRIORITY_EPSILON).clamp(PRIORITY_EPSILON, 100.0);
+            let old_priority_mass = priorities[sample_index].powf(PRIORITY_ALPHA);
+            let new_priority = (td_error.abs() + PRIORITY_EPSILON).clamp(PRIORITY_EPSILON, 100.0);
+            priorities[sample_index] = new_priority;
+            priority_mass = (priority_mass - old_priority_mass + new_priority.powf(PRIORITY_ALPHA)).max(PRIORITY_EPSILON);
 
             total_loss += loss;
             total_abs_td += td_error.abs();

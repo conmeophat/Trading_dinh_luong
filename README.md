@@ -6,7 +6,7 @@ Hệ thống nghiên cứu định lượng OKX Spot cho BTC-USDT, ETH-USDT và 
 
 | Hạng mục | Hiện trạng |
 |---|---|
-| Phiên bản package | Python `0.11.0` / Rust `0.9.0` |
+| Phiên bản package | Python `0.12.0` / Rust `0.9.0` |
 | Môi trường | Python `>=3.11`, Rust `>=1.85` |
 | Thị trường | OKX Spot: `BTC-USDT`, `ETH-USDT`, `SOL-USDT` |
 | Khung phân tích chính | `1H`, `4H`, `1D`; xác nhận ngắn hạn `30S`, `5M`, `15M` |
@@ -1067,3 +1067,14 @@ Nếu không có `GITHUB_TOKEN`, checkpoint có thể được promote local nh�
 - DQN không tự đặt lệnh, không tự DCA, không tự bán, không sửa vị thế đang mở và không thể ghi đè SELL gate yêu cầu PnL ròng tối thiểu +1,5%.
 - Bot phải chạy liên tục mới giám sát mỗi 5 phút. Khi bot dừng, không có monitor nền.
 - DQN chỉ học reward giả lập từ dữ liệu công khai. Promote không chứng minh có lợi thế thống kê; phải tiếp tục walk-forward, paper trading và đo kết quả thực tế.
+
+
+## Continuous Quant Engine — tự dự báo 24/7
+
+Bổ sung tiến trình nền `quant-okx-engine`: tự theo dõi nến OKX đã đóng cho BTC/ETH/SOL trên 1H, 4H, 1D; tự chạy Probability Engine khi phát hiện nến mới; lưu heartbeat, cursor và lịch sử; thử lại có backoff khi dữ liệu/API/model lỗi; chống chạy trùng bằng process lock. Có thể bật thông báo Telegram tự động, không cần gửi lệnh để kích hoạt dự báo.
+
+Hướng dẫn vận hành, biến môi trường, persistent volume và cách triển khai một worker service riêng: [docs/CONTINUOUS_ENGINE.md](docs/CONTINUOUS_ENGINE.md).
+
+Chạy kiểm tra một chu kỳ: `quant-okx-engine --once`. Chạy liên tục: `quant-okx-engine`.
+
+**Lưu ý:** worker chỉ chạy 24/7 khi được host trên dịch vụ luôn bật và có restart policy phù hợp. Dùng persistent volume cho thư mục `data`. Forecast là research-only, chưa hiệu chuẩn ngoài mẫu và không đặt lệnh.

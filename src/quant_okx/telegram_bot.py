@@ -636,8 +636,9 @@ class TelegramQuantBot:
             headers={"User-Agent": "quant-okx-telegram/1.0"},
         )
         self.base_url = f"{TELEGRAM_API}/bot{self.token}"
-        self.last_reinforcement_check_at = 0.0
         self.reinforcement_check_interval_seconds = 300.0
+        # A negative initial timestamp guarantees one scan immediately at startup.
+        self.last_reinforcement_check_at = -self.reinforcement_check_interval_seconds
 
     @classmethod
     def from_environment(cls) -> "TelegramQuantBot":

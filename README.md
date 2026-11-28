@@ -912,3 +912,49 @@ OKX không cung cấp bar native 30 giây. Adapter chỉ tạo `30S` từ dữ l
 Bộ xác nhận chạy từng tập nến qua Rust Quant. Điểm tổng là trung bình có trọng số 15% / 35% / 50%; trạng thái `BULLISH_CONFIRMED` chỉ xuất hiện khi ít nhất **2/3 khung** có xác nhận tăng và điểm tổng từ **+15** trở lên. Nếu 5M hoặc 15M có risk gate chặn, xác nhận bullish bị chặn. Dữ liệu hỗ trợ thiếu sẽ tạo trạng thái `INCOMPLETE_SUPPORTING_DATA`; forecast chính vẫn trả kết quả nhưng scalp gate chuyển sang `BLOCKED_INTRADAY_CONFIRMATION_UNAVAILABLE`. Tín hiệu giảm/rủi ro ở các khung hỗ trợ cũng chặn scalp theo chính sách.
 
 Các trọng số và ngưỡng trên là quy tắc xác nhận thử nghiệm, không phải xác suất thắng đã hiệu chuẩn. 30S là khung nhiễu cao, chỉ có vai trò phụ; không được dùng riêng để đảo ngược xu hướng chính 1H/4H/1D. Việc lấy đủ dữ liệu 1s tốn nhiều request hơn so với khung nến phút; nếu OKX không trả đủ dữ liệu, engine không tự tạo nến giả mà đánh dấu khung đó không khả dụng.
+
+
+### 13. Học tăng cường DQN tự động khi vị thế lỗ ròng từ 10%
+
+Python **0.9.0** / Rust **0.7.0** bổ sung bộ học tăng cường DQN native Rust (mạng neural 8 → 12 → 3, ReLU, experience replay, target network và Q-learning). Đây là bộ lọc khuyến nghị cho **cơ hội mua mới**; không phải bot tự giao dịch.
+
+#### Kích hoạt tự động
+
+- Telegram bot kiểm tra sổ vị thế mỗi 5 phút khi `run_forever()` đang hoạt động.
+- Giá hiện tại lấy từ public OKX ticker. PNL ròng ước tính tính cả phí mua và phí bán theo cấu hình `OKX_FEE_RATE`.
+- Khi vị thế trong sổ tài sản có PNL ròng **<= -10%**, hệ thống tạo một sự kiện học cho định danh vị thế đó. Một vị thế chỉ kích hoạt một lần trong một đợt giảm; nếu phục hồi lên trên **-8%**, bộ đếm được đặt lại. Nếu dữ liệu chưa đủ hoặc kiểm định thất bại, có thể thử lại sau 6 giờ.
+- Dữ liệu huấn luyện lấy nến Spot 1H công khai của BTC/ETH/SOL, tối đa 3.000 nến mỗi tài sản. Tạo các trạng thái mô phỏng vị thế nắm giữ 7 ngày, có mức giảm ít nhất 8%, rồi sinh reward cho ba hành động: `BLOCK_NEW_ENTRY`, `ALLOW_SMALL_RESEARCH_ENTRY`, `WAIT_FOR_CONFIRMATION`.
+- Tập dữ liệu chia theo thời gian: 80% trước dùng để huấn luyện, phần sau dùng kiểm định walk-forward; có khoảng embargo 6 giờ để tránh reward horizon ở tập huấn luyện chồng lấn với tập kiểm định.
+
+#### Điều kiện tự động nâng phiên bản
+
+Mô hình mới **chỉ** thay thế mô hình hiện tại nếu có tối thiểu 60 episode lịch sử và tối thiểu 10 episode kiểm định, reward trung bình trên holdout ít nhất +0,05%, phân vị reward P05 không thấp hơn -4%, và policy chọn hành động không-block trên ít nhất 5% mẫu kiểm định. Nếu trượt bất kỳ cổng nào, mô hình cũ được giữ nguyên. Đây là cổng nghiên cứu thử nghiệm, chưa chứng minh lợi nhuận thực tế.
+
+Khi được promote, checkpoint đã làm sạch (chỉ chứa trọng số neural network, phiên bản và thống kê kiểm định) được lưu cục bộ ở `data/reinforcement_model.json`. Trạng thái sự kiện cục bộ lưu ở `data/reinforcement_learning_state.json`. Cả hai đã được `.gitignore` để không đưa số dư, giá vốn, số lượng hoặc lịch sử vị thế riêng tư vào Git.
+
+#### Tự động xuất bản checkpoint lên GitHub
+
+Để bot có quyền cập nhật duy nhất file mô hình trong repository riêng tư, cần cấu hình **một lần** GitHub Fine-grained Personal Access Token chỉ có quyền `Contents: Read and write` cho repository này. Không gửi token cho người khác và không đưa token vào Git.
+
+Trên PowerShell trước khi chạy bot:
+
+```powershell
+$env:GITHUB_TOKEN = "github_pat_TOKEN_CUA_BAN"
+$env:GITHUB_REPOSITORY = "conmeophat/Trading_dinh_luong"
+$env:RL_GITHUB_MODEL_PATH = "models/reinforcement/active.json"
+python -m quant_okx.telegram_bot
+```
+
+Có thể cấu hình các biến tương tự trong phần Environment Variables của máy chủ đang chạy bot. Khi DQN vượt kiểm định, publisher tự tạo/cập nhật `models/reinforcement/active.json` bằng một commit trên nhánh `main`. Nếu chưa cấu hình `GITHUB_TOKEN`, mô hình vẫn được cập nhật cục bộ nhưng báo `LOCAL_MODEL_ACTIVE_GITHUB_TOKEN_NOT_CONFIGURED`; không giả vờ đã đồng bộ GitHub.
+
+Lệnh Telegram: `/learning` để kiểm tra ngay và xem lần học gần nhất. Bộ giám sát tự chạy mỗi 5 phút trong khi bot đang hoạt động.
+
+#### Hàng rào an toàn không thể bị DQN ghi đè
+
+- Nếu vị thế hiện tại đang lỗ ròng từ 10% trở lên, policy hard-block mọi phân bổ mua/DCA mới cho chính tài sản đó.
+- Nếu policy không cho phép `ALLOW_SMALL_RESEARCH_ENTRY`, tài khoản không được cấp ngân sách mua mới cho tài sản đó. Nếu cho phép, phân bổ nghiên cứu bị giới hạn tối đa 10% hạn mức triển khai và tối đa 10% USDT; không tự gửi lệnh.
+- DQN không tự đặt lệnh, không tự DCA, không tự bán, không can thiệp vị thế đang mở và không được sửa cổng SELL yêu cầu PNL ròng tối thiểu +1,5%.
+- **Nguồn vị thế hiện tại vẫn là sổ thủ công `data/portfolio_state.json`**, không phải API tài khoản riêng tư OKX. Vì vậy bot chỉ tự phát hiện các lần mua sau khi số lượng/giá vốn đã được ghi hoặc đối soát trong sổ. Muốn phát hiện từng fill ngay sau khi mua mà không cập nhật sổ thủ công, cần bổ sung kết nối OKX API key chỉ đọc (không cấp quyền trade/withdraw).
+- Nếu bot dừng, không có giám sát định kỳ. Máy chạy bot phải hoạt động liên tục; lịch kiểm tra chỉ chạy trong Telegram long polling.
+
+Đây là DQN nhỏ tự huấn luyện trên historical OHLCV với reward mô phỏng, không phải hệ thống deep learning đa tầng quy mô lớn. Việc một checkpoint được promote không bảo đảm mô hình có lợi thế thống kê bền vững; cần tiếp tục kiểm tra paper-trading và theo dõi kết quả thực tế trước khi dùng cho quyết định vốn.

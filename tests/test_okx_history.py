@@ -86,3 +86,61 @@ def test_full_history_pages_until_oldest_available_is_reached(monkeypatch):
     assert result.attrs["history_safety_cap_reached"] is False
     assert calls[-1]["after"] == "6000"
     assert all(int(item["limit"]) <= 100 for item in calls)
+
+
+
+def test_aggregate_1s_candles_into_only_complete_30s_bars():
+    timestamps = pd.date_range("2026-01-01T00:00:00Z", periods=65, freq="s")
+    source = pd.DataFrame({
+        "timestamp": timestamps,
+        "open": [100.0 + index for index in range(65)],
+        "high": [101.0 + index for index in range(65)],
+        "low": [99.0 + index for index in range(65)],
+        "close": [100.5 + index for index in range(65)],
+        "volume": [1.0] * 65,
+        "volume_currency": [2.0] * 65,
+        "volume_quote": [3.0] * 65,
+        "confirm": ["1"] * 65,
+    })
+
+    result = OKXPublicClient.aggregate_1s_to_30s(source)
+
+    assert len(result) == 2
+    assert result.iloc[0]["timestamp"] == pd.Timestamp("2026-01-01T00:00:00Z")
+    assert result.iloc[0]["open"] == 100.0
+    assert result.iloc[0]["high"] == 130.0
+    assert result.iloc[0]["low"] == 99.0
+    assert result.iloc[0]["close"] == 129.5
+    assert result.iloc[0]["volume"] == 30.0
+    assert result.iloc[1]["volume"] == 30.0
+
+
+def test_supporting_30s_requests_one_second_history_and_marks_short_lookback(monkeypatch):
+    client = OKXPublicClient()
+    calls = []
+
+    def fake_history(instrument, bar, **kwargs):
+        calls.append((instrument, bar, kwargs))
+        timestamps = pd.date_range("2026-01-01T00:00:00Z", periods=120, freq="s")
+        return pd.DataFrame({
+            "timestamp": timestamps,
+            "open": [100.0] * 120,
+            "high": [101.0] * 120,
+            "low": [99.0] * 120,
+            "close": [100.0] * 120,
+            "volume": [1.0] * 120,
+            "volume_currency": [1.0] * 120,
+            "volume_quote": [100.0] * 120,
+            "confirm": ["1"] * 120,
+        })
+
+    monkeypatch.setattr(client, "get_history_candles", fake_history)
+    result = client.get_supporting_candles(
+        "BTC-USDT", "30S", limit=100, one_second_source_limit=1_000
+    )
+
+    assert calls[0][1] == "1s"
+    assert calls[0][2]["limit"] == 1_000
+    assert len(result) == 4
+    assert result.attrs["source_bar"] == "1s"
+    assert result.attrs["history_mode"] == "recent_1s_resampled_30s"

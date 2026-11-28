@@ -408,10 +408,14 @@ fn sample_path_summaries(
                 _ => unreachable!("validated model name"),
             };
 
-            let open_log = previous_close_log + gap;
-            let close_log = open_log + body;
-            let high_log = open_log.max(close_log) + sampled[2].clamp(0.0, 0.70);
-            let low_log = open_log.min(close_log) - sampled[3].clamp(0.0, 0.70);
+            // Bound cumulative log-price state so pathological histories cannot
+            // overflow exp()/JSON when computing path excursion percentages.
+            let open_log = (previous_close_log + gap).clamp(-20.0, 20.0);
+            let close_log = (open_log + body).clamp(-20.0, 20.0);
+            let high_log = (open_log.max(close_log) + sampled[2].clamp(0.0, 0.70))
+                .clamp(-20.0, 20.0);
+            let low_log = (open_log.min(close_log) - sampled[3].clamp(0.0, 0.70))
+                .clamp(-20.0, 20.0);
             let close_to_close_return = close_log - previous_close_log;
 
             return_count += 1;

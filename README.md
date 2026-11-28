@@ -951,7 +951,7 @@ Lệnh Telegram: `/learning` để kiểm tra ngay và xem lần học gần nh�
 
 #### Hàng rào an toàn không thể bị DQN ghi đè
 
-- Nếu vị thế hiện tại đang lỗ ròng từ 10% trở lên, policy hard-block mọi phân bổ mua/DCA mới cho chính tài sản đó.
+- Nếu vị thế hiện tại đang lỗ ròng từ 10% trở lên, một cổng an toàn cứng trong lệnh `/recommend` luôn chặn mọi phân bổ mua/DCA mới cho chính tài sản đó, kể cả khi chưa có checkpoint DQN hoặc huấn luyện chưa đạt điều kiện promote.
 - Nếu policy không cho phép `ALLOW_SMALL_RESEARCH_ENTRY`, tài khoản không được cấp ngân sách mua mới cho tài sản đó. Nếu cho phép, phân bổ nghiên cứu bị giới hạn tối đa 10% hạn mức triển khai và tối đa 10% USDT; không tự gửi lệnh.
 - DQN hiện được áp dụng vào bước phân bổ nghiên cứu tài khoản của Telegram `/recommend`; chưa thay thế tín hiệu ở mọi lệnh `/report`, `/brain`, CLI hay backtest.
 - DQN không tự đặt lệnh, không tự DCA, không tự bán, không can thiệp vị thế đang mở và không được sửa cổng SELL yêu cầu PNL ròng tối thiểu +1,5%.

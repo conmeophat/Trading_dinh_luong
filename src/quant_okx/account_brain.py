@@ -86,30 +86,47 @@ def analyze_account_portfolio(
             )
             dca_probe = brain.get("dca") or {}
             quant = brain["quant"]
+            position_net_return = None
+            if quantity > 0 and average_entry > 0:
+                position_net_return = (
+                    brain["current_price"] * (1.0 - settings.fee_rate)
+                    / (float(average_entry) * (1.0 + settings.fee_rate)) - 1.0
+                ) * 100.0
+
             reinforcement_policy: dict[str, Any] = {
                 "status": "NOT_TRAINED",
                 "action": "NO_LEARNED_GATE",
             }
+            if position_net_return is not None and position_net_return <= -10.0:
+                reinforcement_policy = {
+                    "status": "HARD_BLOCK_DURING_DEEP_LOSS",
+                    "action": "BLOCK_NEW_ENTRY",
+                    "position_net_return_pct": round(position_net_return, 4),
+                    "reason": (
+                        "Vị thế đang lỗ ròng từ 10% trở lên; chặn mua mới và DCA "
+                        "bất kể DQN đã có checkpoint hay chưa."
+                    ),
+                }
             if has_active_model(model_path):
                 try:
                     rl_candles = client.get_history_candles(
                         instrument, "1H", limit=300, closed_only=True
                     )
-                    net_return = None
-                    if quantity > 0 and average_entry > 0:
-                        net_return = (
-                            brain["current_price"] * (1.0 - settings.fee_rate)
-                            / (float(average_entry) * (1.0 + settings.fee_rate)) - 1.0
-                        ) * 100.0
-                    reinforcement_policy = infer_active_policy(
+                    learned_policy = infer_active_policy(
                         rl_candles,
                         model_path=model_path,
-                        position_net_return_pct=net_return,
+                        position_net_return_pct=position_net_return,
                     )
+                    if position_net_return is not None and position_net_return <= -10.0:
+                        learned_policy["status"] = "HARD_BLOCK_DURING_DEEP_LOSS"
+                        learned_policy["action"] = "BLOCK_NEW_ENTRY"
+                        learned_policy["position_net_return_pct"] = round(position_net_return, 4)
+                    reinforcement_policy = learned_policy
                 except Exception as rl_exc:
                     reinforcement_policy = {
                         "status": "UNAVAILABLE",
                         "action": "BLOCK_NEW_ENTRY",
+                        "position_net_return_pct": position_net_return,
                         "reason": f"Không xác minh được DQN policy: {rl_exc}",
                     }
             market_candidates.append({

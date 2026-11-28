@@ -55,6 +55,10 @@ struct DistributionSummary {
     probability_loss_at_least_5pct: f64,
     probability_loss_at_least_10pct: f64,
     expected_return_pct: f64,
+    /// Mean absolute terminal log-return across simulated scenarios; magnitude, not direction.
+    expected_absolute_log_return_pct: f64,
+    /// Cross-scenario standard deviation of terminal log-returns; not intrapath realized volatility.
+    terminal_log_return_dispersion_pct: f64,
     median_return_pct: f64,
     round_trip_fee_rate_assumption: f64,
     expected_net_return_after_entry_and_exit_fees_pct: f64,
@@ -135,9 +139,11 @@ fn summarize(log_returns: &[f64], current_price: f64, fee_rate: f64) -> Distribu
     let mut simple_returns = Vec::with_capacity(total);
     let mut net_returns = Vec::with_capacity(total);
     let mut prices = Vec::with_capacity(total);
+    let mut clipped_log_returns = Vec::with_capacity(total);
 
     for &raw_log_return in log_returns {
         let clipped = raw_log_return.clamp(-20.0, 20.0);
+        clipped_log_returns.push(clipped);
         simple_returns.push(clipped.exp_m1() * 100.0);
         net_returns.push((clipped + round_trip_fee_log).clamp(-20.0, 20.0).exp_m1() * 100.0);
         prices.push(current_price * clipped.exp());
@@ -156,6 +162,17 @@ fn summarize(log_returns: &[f64], current_price: f64, fee_rate: f64) -> Distribu
 
     let mean_simple = simple_returns.iter().sum::<f64>() / total as f64;
     let mean_net = net_returns.iter().sum::<f64>() / total as f64;
+    // Keep direction and magnitude separate: opposite paths may cancel in the mean.
+    let mean_log = clipped_log_returns.iter().sum::<f64>() / total as f64;
+    let expected_absolute_log_return =
+        clipped_log_returns.iter().map(|value| value.abs()).sum::<f64>() / total as f64 * 100.0;
+    let terminal_log_variance = if total > 1 {
+        clipped_log_returns.iter().map(|value| (value - mean_log).powi(2)).sum::<f64>()
+            / (total - 1) as f64
+    } else {
+        0.0
+    };
+    let terminal_log_dispersion = terminal_log_variance.max(0.0).sqrt() * 100.0;
     let mut sorted_simple = simple_returns.clone();
     let mut sorted_net = net_returns.clone();
     let mut sorted_prices = prices;
@@ -188,6 +205,8 @@ fn summarize(log_returns: &[f64], current_price: f64, fee_rate: f64) -> Distribu
         probability_loss_at_least_5pct: rounded(smooth_probability(loss_5, total), 1_000_000.0),
         probability_loss_at_least_10pct: rounded(smooth_probability(loss_10, total), 1_000_000.0),
         expected_return_pct: rounded(mean_simple, 10_000.0),
+        expected_absolute_log_return_pct: rounded(expected_absolute_log_return, 10_000.0),
+        terminal_log_return_dispersion_pct: rounded(terminal_log_dispersion, 10_000.0),
         median_return_pct: rounded(quantile(&sorted_simple, 0.50), 10_000.0),
         round_trip_fee_rate_assumption: rounded(fee_rate, 1_000_000.0),
         expected_net_return_after_entry_and_exit_fees_pct: rounded(mean_net, 10_000.0),
@@ -419,6 +438,19 @@ mod tests {
         let mut input = test_input(1);
         input.simulations = 999;
         assert!(run_forecast(input).is_err());
+    }
+
+    #[test]
+    fn terminal_magnitude_and_dispersion_do_not_cancel_with_opposite_paths() {
+        let paths = [-0.02, 0.02, -0.02, 0.02];
+        let summary = summarize(&paths, 100.0, 0.0);
+
+        assert!(summary.expected_absolute_log_return_pct > 1.9);
+        assert!(summary.terminal_log_return_dispersion_pct > 0.0);
+        assert!(
+            summary.expected_absolute_log_return_pct > summary.expected_return_pct.abs(),
+            "opposite paths should cancel in the mean direction, but not in move magnitude"
+        );
     }
 
     #[test]

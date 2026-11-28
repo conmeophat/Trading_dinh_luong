@@ -533,6 +533,7 @@ def format_probability_forecast(report: dict[str, Any]) -> str:
                 f" | Cùng nến/không rõ thứ tự: "
                 f"{path_risk['probability_both_barriers_touched_same_bar'] * 100:.1f}%"
             )
+            lines.append("    Mốc -5% chỉ là phép đo rủi ro tham khảo, không phải lệnh cắt lỗ.")
         rust = item.get("rust_quant_context") or {}
         wyckoff = item.get("wyckoff_context") or {}
         scalp = item.get("scalp_gate") or {}

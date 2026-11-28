@@ -466,6 +466,11 @@ def format_probability_forecast(report: dict[str, Any]) -> str:
             f"{asset} | {item.get('bar')} | Giá tham chiếu: {item.get('current_price'):,.4f} USDT",
             f"Nến lịch sử: {item.get('history_candles')} | Mô phỏng/hạn: {item.get('simulations_per_horizon'):,}",
         ])
+        engine = item.get("probability_engine") or {}
+        lines.append(
+            f"Engine xác suất: {engine.get('engine', 'N/A')} | "
+            f"{engine.get('algorithm', 'N/A')} | v{engine.get('engine_version', 'N/A')}"
+        )
         for horizon, value in item.get("horizons", {}).items():
             summary = value["ensemble"]
             q = summary["price_quantiles_usdt"]
@@ -480,6 +485,10 @@ def format_probability_forecast(report: dict[str, Any]) -> str:
             lines.append(
                 f"    Dải giá mô phỏng P10/P50/P90: {q['p10']:,.4f}"
                 f" / {q['p50']:,.4f} / {q['p90']:,.4f} USDT"
+            )
+            lines.append(
+                f"    ES 5% PNL ròng: {summary['expected_shortfall_5pct_net_return_pct']:.2f}%"
+                f" | Tệ nhất mô phỏng: {summary['worst_simulated_net_return_pct']:.2f}%"
             )
         rust = item.get("rust_quant_context") or {}
         wyckoff = item.get("wyckoff_context") or {}

@@ -1071,7 +1071,7 @@ Nếu không có `GITHUB_TOKEN`, checkpoint có thể được promote local nh�
 
 ## Continuous Quant Engine — tự dự báo 24/7
 
-Bổ sung tiến trình nền `quant-okx-engine`: tự theo dõi nến OKX đã đóng cho BTC/ETH/SOL trên 1H, 4H, 1D; tự chạy Probability Engine khi phát hiện nến mới; lưu heartbeat, cursor và lịch sử; thử lại có backoff khi dữ liệu/API/model lỗi; chống chạy trùng bằng process lock. Có thể bật thông báo Telegram tự động, không cần gửi lệnh để kích hoạt dự báo.
+Bổ sung tiến trình nền `quant-okx-engine`: tự theo dõi nến OKX đã đóng cho BTC/ETH/SOL trên 1H, 4H, 1D; tự chạy Probability Engine khi phát hiện nến mới; lưu heartbeat, cursor và lịch sử; thử lại có backoff khi dữ liệu/API/model lỗi; chống chạy trùng bằng process lock. Nếu cấu hình Telegram token và user ID được phép, worker tự gửi thông báo sau mỗi forecast mới; không cần gửi lệnh để kích hoạt dự báo.
 
 Hướng dẫn vận hành, biến môi trường, persistent volume và cách triển khai một worker service riêng: [docs/CONTINUOUS_ENGINE.md](docs/CONTINUOUS_ENGINE.md).
 

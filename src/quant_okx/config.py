@@ -5,6 +5,10 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
+from dotenv import load_dotenv
+
+load_dotenv()
+
 ALLOWED_INSTRUMENTS = ("BTC-USDT", "ETH-USDT", "SOL-USDT")
 ALLOWED_BARS = ("1H", "4H", "1D")
 

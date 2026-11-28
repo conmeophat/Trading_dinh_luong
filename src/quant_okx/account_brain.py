@@ -16,6 +16,7 @@ from .config import ALLOWED_INSTRUMENTS, load_settings
 from .okx_client import OKXPublicClient
 from .portfolio_brain import evaluate_portfolio_brain
 from .portfolio_store import ASSETS, PortfolioStore
+from .reinforcement_learning import infer_active_policy
 
 
 def analyze_account_portfolio(
@@ -50,6 +51,7 @@ def analyze_account_portfolio(
     instruments = ALLOWED_INSTRUMENTS
 
     client = OKXPublicClient(settings.base_url)
+    model_path = ledger.path.parent / "reinforcement_model.json"
     market_candidates: list[dict[str, Any]] = []
     candle_cache: dict[str, Any] = {}
     market_errors: list[dict[str, str]] = []
@@ -84,6 +86,32 @@ def analyze_account_portfolio(
             )
             dca_probe = brain.get("dca") or {}
             quant = brain["quant"]
+            reinforcement_policy: dict[str, Any] = {
+                "status": "NOT_TRAINED",
+                "action": "NO_LEARNED_GATE",
+            }
+            if model_path.exists():
+                try:
+                    rl_candles = client.get_history_candles(
+                        instrument, "1H", limit=300, closed_only=True
+                    )
+                    net_return = None
+                    if quantity > 0 and average_entry > 0:
+                        net_return = (
+                            brain["current_price"] * (1.0 - settings.fee_rate)
+                            / (float(average_entry) * (1.0 + settings.fee_rate)) - 1.0
+                        ) * 100.0
+                    reinforcement_policy = infer_active_policy(
+                        rl_candles,
+                        model_path=model_path,
+                        position_net_return_pct=net_return,
+                    )
+                except Exception as rl_exc:
+                    reinforcement_policy = {
+                        "status": "UNAVAILABLE",
+                        "action": "BLOCK_NEW_ENTRY",
+                        "reason": f"Không xác minh được DQN policy: {rl_exc}",
+                    }
             market_candidates.append({
                 "instrument": instrument,
                 "current_price": brain["current_price"],
@@ -102,6 +130,7 @@ def analyze_account_portfolio(
                 "dca_execution_gate": dca_probe.get("execution_gate"),
                 "raw_action_before_pnl_gate": quant.get("raw_action_before_pnl_gate", quant["action"]),
                 "sell_gate": quant.get("sell_gate", {"status": "NO_OPEN_POSITION"}),
+                "reinforcement_policy": reinforcement_policy,
                 "last_candle_utc": brain["last_candle_utc"],
             })
         except Exception as exc:
@@ -125,8 +154,53 @@ def analyze_account_portfolio(
     )
     allocation = json.loads(raw)
 
-    # Expand the DCA budget assigned by Rust into detailed, fee-aware levels.
+    candidate_by_instrument = {
+        item["instrument"]: item for item in market_candidates
+    }
+
+    # A promoted DQN policy can only block, wait, or cap new research exposure.
+    # It never controls the existing position or its profit-only SELL guard.
     for recommendation in allocation["recommendations"]:
+        candidate = candidate_by_instrument.get(recommendation["instrument"], {})
+        policy = candidate.get("reinforcement_policy", {"status": "NOT_TRAINED"})
+        recommendation["reinforcement_policy"] = policy
+        if policy.get("status") not in {"NOT_TRAINED"}:
+            if policy.get("action") != "ALLOW_SMALL_RESEARCH_ENTRY":
+                recommendation["allocation_usdt"] = 0.0
+                recommendation["allocation_pct_of_usdt"] = 0.0
+                recommendation["estimated_quantity_before_exchange_rounding"] = 0.0
+                recommendation["grid_levels"] = []
+                recommendation["dca_budget_usdt"] = 0.0
+                recommendation["strategy"] = "DQN_" + str(policy.get("action", "BLOCK_NEW_ENTRY"))
+                recommendation["status"] = "BLOCKED_BY_REINFORCEMENT_POLICY"
+                recommendation["reason"] = policy.get(
+                    "reason", "DQN không cho phép phân bổ mua mới trong bối cảnh hiện tại."
+                )
+            else:
+                original_allocation = float(recommendation.get("allocation_usdt", 0.0))
+                small_cap = min(
+                    float(allocation.get("deployment_cap_usdt", 0.0)) * 0.10,
+                    float(allocation.get("available_usdt", 0.0)) * 0.10,
+                )
+                approved = min(original_allocation, small_cap)
+                scale = approved / original_allocation if original_allocation > 0 else 0.0
+                recommendation["allocation_usdt"] = approved
+                recommendation["allocation_pct_of_usdt"] = (
+                    approved / float(allocation["available_usdt"]) * 100.0
+                    if float(allocation.get("available_usdt", 0.0)) > 0 else 0.0
+                )
+                recommendation["estimated_quantity_before_exchange_rounding"] = (
+                    float(recommendation.get("estimated_quantity_before_exchange_rounding", 0.0)) * scale
+                )
+                for level in recommendation.get("grid_levels", []):
+                    level["allocation_usdt"] *= scale
+                    level["estimated_quantity"] *= scale
+                recommendation["dca_budget_usdt"] = 0.0
+                recommendation["status"] = "DQN_SMALL_RESEARCH_ALLOCATION"
+                recommendation["reason"] = (
+                    "DQN cho phép một hạn mức nghiên cứu nhỏ; không phải lệnh giao dịch. "
+                    "Ngân sách đã bị giới hạn tối đa 10% hạn mức triển khai và 10% USDT."
+                )
         recommendation["dca"] = None
         dca_budget = float(recommendation.get("dca_budget_usdt", 0.0))
         if dca_budget < 10.0:
@@ -176,14 +250,11 @@ def analyze_account_portfolio(
                 "instrument", "current_price", "quant_score", "confidence_pct",
                 "regime", "action", "raw_action_before_pnl_gate", "sell_gate",
                 "selected_strategy", "overall_gate", "darvas_status", "grid_status",
-                "last_candle_utc",
+                "last_candle_utc", "reinforcement_policy",
             )
         }
         for item in market_candidates
     ]
-    candidate_by_instrument = {
-        item["instrument"]: item for item in market_candidates
-    }
     for recommendation in allocation["recommendations"]:
         candidate = candidate_by_instrument.get(recommendation["instrument"], {})
         recommendation["quant_action"] = candidate.get("action", "HOLD")
@@ -191,6 +262,19 @@ def analyze_account_portfolio(
             "raw_action_before_pnl_gate", candidate.get("action", "HOLD")
         )
         recommendation["sell_gate"] = candidate.get("sell_gate", {"status": "NO_OPEN_POSITION"})
+    allocation["primary_strategy_allocated_usdt"] = sum(
+        float(item.get("allocation_usdt", 0.0)) for item in allocation["recommendations"]
+    )
+    allocation["dca_budget_allocated_usdt"] = sum(
+        float(item.get("dca_budget_usdt", 0.0)) for item in allocation["recommendations"]
+    )
+    allocation["total_allocated_usdt"] = (
+        allocation["primary_strategy_allocated_usdt"]
+        + allocation["dca_budget_allocated_usdt"]
+    )
+    allocation["unallocated_usdt_reserve"] = max(
+        0.0, float(allocation["available_usdt"]) - allocation["total_allocated_usdt"]
+    )
     allocation["market_errors"] = market_errors
     allocation["account_balances"] = {
         "USDT": balances.get("USDT", "0"),
@@ -220,5 +304,6 @@ def analyze_account_portfolio(
         "Lượng BTC/ETH/SOL ước tính là số lượng mua thêm, không phải tổng vị thế sau giao dịch.",
         "Giá tham chiếu không phải giá khớp được bảo đảm; cần kiểm tra spread, slippage và metadata trước khi đặt lệnh.",
         "DCA chỉ được cấp ngân sách khi vị thế đã có và cổng DCA là MANUAL_REVIEW_ONLY; mức chờ không phải tín hiệu mua ngay.",
+        "DQN chỉ được kích hoạt sau khi mô hình vượt kiểm định walk-forward; khi hoạt động, chỉ lọc mua mới, giới hạn hạn mức tối đa 10%, không tự mua/DCA/bán.",
     ])
     return allocation

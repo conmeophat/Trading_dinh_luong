@@ -217,7 +217,6 @@ fn sample_terminal_returns(
 ) -> Vec<f64> {
     let degrees_freedom = 5.0;
     let drift = mean * residuals.len() as f64 / (residuals.len() as f64 + 120.0);
-    let blocks = horizon_bars.div_ceil(block_length);
     let mut output = Vec::with_capacity(simulations);
 
     for _ in 0..simulations {
@@ -237,9 +236,6 @@ fn sample_terminal_returns(
                 }
             }
             MODEL_STUDENT_T => {
-                for _ in 0..blocks.saturating_sub(1) {
-                    // No-op: the t model samples each bar independently.
-                }
                 for _ in 0..horizon_bars {
                     let numerator = rng.standard_normal();
                     let mut chi_square = 0.0;

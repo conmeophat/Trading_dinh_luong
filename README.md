@@ -791,7 +791,7 @@ cargo test --manifest-path rust/quant_engine/Cargo.toml
 
 ## Probability Forecast Engine — Monte Carlo, Wyckoff, Benner, prediction markets and three AIs
 
-Tính năng forecast được giới thiệu từ giai đoạn phiên bản 0.6.0 và tiếp tục được mở rộng ở các phiên bản sau. Mục tiêu là tạo phân phối giá, nêu rõ bất định và lưu dự báo để có thể kiểm định; không hứa hẹn 100% chính xác.
+Forecast hiện tại tạo phân phối giá theo các mô hình mô phỏng, nêu rõ bất định và lưu dự báo để có thể kiểm định; không hứa hẹn 100% chính xác.
 
 ### Engine tính xác suất như thế nào?
 
@@ -937,43 +937,6 @@ Sideway/high-volatility là nhãn từ OHLCV và chỉ báo; không phải dự 
 - Báo cáo hiển thị thời điểm nến đầu/cuối, số nến, chế độ lịch sử và cờ đã chạm hết dữ liệu hay safety cap.
 - Tất cả timestamp gửi vào Rust backtest được chuyển về `Asia/Ho_Chi_Minh` UTC+7 trước khi nhóm PNL theo ngày/tuần. Timestamp gốc API vẫn được chuẩn hóa UTC trong khâu nhận dữ liệu.
 
-### 6. late = 0 / latency
-
-`ASSUMED_ADDITIONAL_LATENCY_MS=0` hiện là giá trị giả định/ghi chú trong báo cáo, chưa được áp dụng để dịch thời điểm khớp trong backtest. Nó **không** có nghĩa đường truyền, sàn, xác nhận lệnh hoặc khớp lệnh thực tế có độ trễ bằng 0. Hệ thống chưa có live order execution; backtest vẫn dùng giá mở cửa nến kế tiếp cho tín hiệu chiến lược và giả định chạm TP dựa trên OHLC. Vì vậy, `late=0` chỉ là không cộng thêm độ trễ nhân tạo/được báo cáo, không phải cam kết khớp tức thì hay mô phỏng order-book/microstructure đầy đủ.
-
-### 7. Cấu hình .env
-
-```dotenv
-MIN_NET_PROFIT_PCT=1.5
-DAILY_RETURN_TARGET_PCT=1.5
-DAILY_RETURN_TARGET_STEP_PCT=0.5
-WEEKLY_RETURN_TARGET_PCT=20
-ASSUMED_ADDITIONAL_LATENCY_MS=0
-```
-
-### 8. Chạy và đối chiếu
-
-```powershell
-cd "$HOME\Trading_dinh_luong"
-git pull origin main
-.\.venv\Scripts\Activate.ps1
-python -m pip install -e ".[dev]"
-python -m pytest -q
-
-# Mặc định: dùng toàn bộ nến lịch sử OKX còn truy cập được
-python -m quant_okx.cli --bar 4H
-
-# Forecast mặc định cũng dùng toàn bộ lịch sử còn truy cập được
-python -m quant_okx.cli --forecast --bar 4H
-
-# Chỉ dùng 300 nến gần nhất khi muốn kiểm tra nhanh
-python -m quant_okx.cli --bar 4H --recent-only
-python -m quant_okx.telegram_bot
-```
-
-Mục tiêu +1,5% ngày, chuỗi tăng dần và tuần >20% là tham vọng đặt ra cho scorecard, không phải khả năng sinh lời được bảo đảm. Không được tối ưu tham số bằng cách xem trước dữ liệu tương lai; cần walk-forward, phí thực tế, spread, slippage và tập mẫu ngoài giai đoạn huấn luyện trước khi tin các chỉ số này.
-
-
 ### 9. Bộ lọc xác suất scalp 1 ngày sau phí
 
 Báo cáo forecast có thêm `scalp_gate`, tách biệt với xác suất giá tăng thông thường. Bộ lọc lấy kết quả mô phỏng 1 ngày và giả định phí hai chiều theo `OKX_FEE_RATE`:
@@ -989,22 +952,6 @@ Giới hạn quan trọng: xác suất này là xác suất giá cuối horizon 
 
 Mục tiêu tuần >20% trong backtest hiện là scorecard mark-to-market **theo từng tài sản / từng báo cáo backtest**, chưa phải một chỉ số PNL hợp nhất toàn tài khoản BTC+ETH+SOL sau nạp/rút, phí chuyển đổi và thay đổi vốn. Không suy diễn rằng đạt mục tiêu trên một tài sản đồng nghĩa tài khoản tổng đạt 20%.
 
-
-### 11. Rust Probability Engine hiện tại
-
-Toàn bộ mô phỏng Monte Carlo trong forecast hiện được thực thi bởi extension native Rust (`probability_forecast_json`); Python làm sạch nến, tạo chuỗi log-return, truyền cấu hình và định dạng báo cáo. Nếu extension Rust không có hoặc lỗi, forecast dừng với lỗi rõ ràng, không âm thầm quay lại mô phỏng NumPy.
-
-Lõi Rust hiện có:
-- **50% Circular Block Bootstrap** để giữ một phần cấu trúc phụ thuộc theo cụm của suất sinh lợi lịch sử.
-- **30% Student-t (df=5)** đã chuẩn hóa phương sai để mô phỏng đuôi dày hơn phân phối chuẩn.
-- **20% Gaussian** làm kịch bản tham chiếu.
-- Seed xác định để có thể tái lập kết quả; giới hạn 1.000–50.000 mô phỏng mỗi kỳ hạn.
-- Tính xác suất tăng/giảm, xác suất lãi/lỗ theo ngưỡng, lợi nhuận kỳ vọng/trung vị, PNL sau phí hai chiều, phân vị giá P05–P95 và sai số chuẩn Monte Carlo.
-- Bổ sung `expected_shortfall_5pct_net_return_pct`: trung bình PNL ròng của 5% kịch bản xấu nhất; và `worst_simulated_net_return_pct` để hiển thị rủi ro đuôi trong tập mô phỏng.
-
-Trong JSON kết quả, `probability_engine.engine` có giá trị `rust` và `algorithm` là `rust_monte_carlo_ensemble_v2` để xác nhận engine thực sự được gọi. Mỗi model con có thống kê riêng và ensemble vẫn giữ trọng số 50/30/20.
-
-**Giới hạn không thay đổi:** đây vẫn là mô phỏng phân phối lợi nhuận cuối kỳ, chưa phải xác suất giá chạm TP trước SL theo đường đi từng nến. Nó chưa thay thế walk-forward/out-of-sample calibration, không dự báo được tin tức bất ngờ, và không mô phỏng đầy đủ order book, spread, slippage hay khớp lệnh thực. Sai số chuẩn Monte Carlo chỉ đo nhiễu do số lần lấy mẫu, không đo sai số mô hình.
 
 ### 12. Xác nhận đa khung ngắn hạn 30S / 5M / 15M
 

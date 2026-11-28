@@ -67,7 +67,8 @@ def test_historical_episodes_cover_market_states_and_create_three_action_experie
     assert len(experiences) == len(episodes) * 3
     assert {item["action"] for item in experiences} == {0, 1, 2}
     assert all(len(item["state"]) == 16 for item in experiences)
-    assert all(item["done"] is False for item in experiences)
+    assert any(item["done"] is True for item in experiences)
+    assert sum(item["done"] is True for item in experiences) < len(experiences) * 0.05
 
 
 def test_validation_gate_rejects_policy_with_negative_holdout_reward():
@@ -251,6 +252,29 @@ def test_invalid_local_dqn_checkpoint_fails_closed(tmp_path):
     assert result["status"] == "INVALID_MODEL_FAIL_CLOSED"
     assert result["action"] == "BLOCK_NEW_ENTRY"
 
+
+
+
+def test_legacy_local_checkpoint_falls_back_to_valid_repository_checkpoint(tmp_path, monkeypatch):
+    local_model = tmp_path / "data" / "reinforcement_model.json"
+    local_model.parent.mkdir(parents=True)
+    legacy = trained_model()
+    legacy["schema_version"] = 1
+    local_model.write_text(json.dumps({"model": legacy}), encoding="utf-8")
+
+    repo_model = tmp_path / "models" / "reinforcement" / "active.json"
+    repo_model.parent.mkdir(parents=True)
+    repo_model.write_text(json.dumps({"model": trained_model()}), encoding="utf-8")
+    monkeypatch.setattr(rl, "repository_model_path", lambda: repo_model)
+
+    result = rl.infer_active_policy(
+        market_frame(100),
+        model_path=local_model,
+        position_net_return_pct=None,
+    )
+
+    assert result["status"] == "ACTIVE"
+    assert result["model_generation"] == 1
 
 
 def test_policy_loads_committed_checkpoint_when_local_model_is_missing(tmp_path, monkeypatch):

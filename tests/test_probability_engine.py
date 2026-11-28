@@ -53,3 +53,33 @@ def test_benner_has_zero_weight_in_forecasts():
     result = benner_cycle_context(2026)
     assert result["model_weight_in_engine_probability"] == 0.0
     assert "high_price_sell_timing_annotation" in result["labels"]
+
+
+
+def test_forecast_blocks_scalp_when_lower_timeframe_confirmation_is_incomplete(monkeypatch):
+    from quant_okx import probability_engine
+
+    def neutral_rust_context(*args, **kwargs):
+        return {
+            "quant": {
+                "version": "multi_factor_v1",
+                "composite_score": 5.0,
+                "action": "HOLD",
+                "regime": "range_or_transition",
+                "confidence_pct": 70.0,
+                "risk_gate": "ALLOW_RESEARCH_ONLY",
+                "regime_policy": "SIDEWAYS_RANGE_GRID_ONLY",
+            }
+        }
+
+    monkeypatch.setattr(probability_engine, "evaluate_portfolio_brain", neutral_rust_context)
+    result = forecast_from_candles(
+        candles(), "BTC-USDT", "4H", simulations=1000, seed=19,
+        intraday_confirmation={
+            "status": "PARTIAL",
+            "confirmation": "INCOMPLETE_SUPPORTING_DATA",
+            "timeframes": {"30S": {"status": "UNAVAILABLE"}},
+        },
+    )
+
+    assert result["scalp_gate"]["status"] == "BLOCKED_INTRADAY_CONFIRMATION_UNAVAILABLE"

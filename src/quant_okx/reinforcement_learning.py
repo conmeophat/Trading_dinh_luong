@@ -31,6 +31,7 @@ LOG = logging.getLogger("quant_okx.reinforcement")
 LOSS_TRIGGER_PCT = -10.0
 LOSS_RESET_PCT = -8.0
 MIN_EPISODES = 300
+MIN_POLICY_CANDLES = 180
 HIDDEN_RUST_EPOCHS = 40
 FEATURE_NAMES = [
     "market_drawdown_48h_from_recent_peak_scaled",
@@ -246,7 +247,7 @@ def _rust_experiences(episodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "action": action,
                 "reward": reward,
                 "next_state": episode["next_state"],
-                "done": bool(episode.get("done", False)),
+                "done": action == 0 or bool(episode.get("done", False)),
             })
     return result
 
@@ -560,11 +561,11 @@ def infer_active_policy(
             "action": "BLOCK_NEW_ENTRY",
             "reason": "Không tìm được checkpoint DQN v2 hợp lệ; khóa mua mới cho đến khi có mô hình tương thích.",
         }
-    if len(candles) < 60:
+    if len(candles) < MIN_POLICY_CANDLES:
         return {
             "status": "INSUFFICIENT_POLICY_CANDLES",
             "action": "BLOCK_NEW_ENTRY",
-            "reason": "Cần tối thiểu 60 nến 1H để đánh giá policy DQN.",
+            "reason": "Cần tối thiểu 180 nến 1H để có đủ lịch sử cho đặc trưng 168 giờ của DQN.",
         }
 
     features = _feature_matrix(candles)

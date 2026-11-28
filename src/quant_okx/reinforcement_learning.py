@@ -500,6 +500,7 @@ def check_positions_and_learn(
             }
         if net_return > LOSS_RESET_PCT:
             previous["promoted"] = False
+            previous["last_attempt_at"] = None
             previous["last_status"] = "MONITORING"
             previous["recovered_above_reset_level"] = True
             positions_state[asset] = previous

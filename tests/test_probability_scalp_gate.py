@@ -66,6 +66,8 @@ def test_one_day_scalp_screen_requires_high_probability_and_net_expectancy():
         candles(drift=0.0005), "BTC-USDT", "4H", simulations=1000, seed=7
     )
     gate = result["scalp_gate"]
+    assert result["probability_engine"]["engine"] == "rust"
+    assert result["probability_engine"]["engine_version"]
     assert gate["horizon"] == "1d"
     assert gate["target_net_return_after_fees_pct"] == 1.5
     assert gate["minimum_probability_screen"] == 0.70

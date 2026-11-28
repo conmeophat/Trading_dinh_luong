@@ -141,6 +141,7 @@ def forecast_from_candles(
     fee_rate: float = 0.001,
     scalp_min_probability: float = 0.70,
     scalp_min_expected_net_return_pct: float = 1.5,
+    intraday_confirmation: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run an uncalibrated, three-model Monte Carlo scenario ensemble."""
     pair = instrument.upper()
@@ -227,6 +228,12 @@ def forecast_from_candles(
         "INSUFFICIENT_MODEL_COVERAGE",
     } or rust_regime in {"high_volatility", "bear_trend"}:
         scalp_status = "BLOCKED_BY_MARKET_RISK_GATE"
+    elif intraday_confirmation is not None and intraday_confirmation.get("status") != "COMPLETE":
+        scalp_status = "BLOCKED_INTRADAY_CONFIRMATION_UNAVAILABLE"
+    elif intraday_confirmation is not None and intraday_confirmation.get("confirmation") == "BEARISH_OR_RISK_BLOCKED":
+        scalp_status = "BLOCKED_BY_INTRADAY_CONFIRMATION"
+    elif intraday_confirmation is not None and intraday_confirmation.get("confirmation") != "BULLISH_CONFIRMED":
+        scalp_status = "WAIT_FOR_INTRADAY_CONFIRMATION"
     elif (
         one_day_net_probability >= scalp_min_probability
         and one_day_expected_net_return >= scalp_min_expected_net_return_pct
@@ -249,6 +256,9 @@ def forecast_from_candles(
         "round_trip_fee_rate_assumption": fee_rate,
         "rust_regime": rust_regime,
         "rust_risk_gate": rust_risk_gate,
+        "intraday_confirmation": (
+            intraday_confirmation.get("confirmation") if intraday_confirmation else "NOT_REQUESTED"
+        ),
         "status": scalp_status,
         "role": "research_screen_only_not_an_order_or_calibrated_probability",
         "warning": (
@@ -288,6 +298,7 @@ def forecast_from_candles(
         "block_length_bars": native_result["block_length_bars"],
         "horizons": horizon_results,
         "scalp_gate": scalp_gate,
+        "intraday_confirmation": intraday_confirmation,
         "quant_factors": snapshot,
         "rust_quant_context": rust_context,
         "wyckoff_context": classify_wyckoff_context(candles),
@@ -334,9 +345,15 @@ def forecast_asset(
     candles = client.get_history_candles(pair, effective_bar, limit=limit, closed_only=True)
     if len(candles) < 100:
         raise RuntimeError(f"{pair}: chỉ có {len(candles)} nến đã đóng; cần ít nhất 100.")
+    from .multi_timeframe import build_intraday_confirmation
+
+    intraday_confirmation = build_intraday_confirmation(
+        client, pair, fee_rate=settings.fee_rate
+    )
     result = forecast_from_candles(
         candles, pair, effective_bar, simulations=simulations,
         fee_rate=settings.fee_rate,
+        intraday_confirmation=intraday_confirmation,
     )
     try:
         result["tracking_records_added"] = record_engine_forecast(result)
@@ -406,6 +423,22 @@ def format_probability_forecast(report: dict[str, Any]) -> str:
             f"Engine xác suất: {engine.get('engine', 'N/A')} | "
             f"{engine.get('algorithm', 'N/A')} | v{engine.get('engine_version', 'N/A')}"
         )
+        confirmation = item.get("intraday_confirmation") or {}
+        lines.append(
+            f"  Xác nhận đa khung 30S/5M/15M: {confirmation.get('confirmation', 'N/A')}"
+            f" | điểm tổng {confirmation.get('weighted_score', 'N/A')}"
+            f" | tăng {confirmation.get('bullish_count', 0)}/3"
+            f" | giảm/rủi ro {confirmation.get('bearish_count', 0)}/3"
+        )
+        for timeframe in ("30S", "5M", "15M"):
+            lower = confirmation.get("timeframes", {}).get(timeframe, {})
+            if lower.get("status") == "OK":
+                lines.append(
+                    f"    {timeframe}: {lower.get('action')} | score {lower.get('score')}"
+                    f" | regime {lower.get('regime')} | {lower.get('risk_gate')}"
+                )
+            else:
+                lines.append(f"    {timeframe}: KHÔNG CÓ DỮ LIỆU — {lower.get('error', 'N/A')}")
         for days in DEFAULT_HORIZONS_DAYS:
             horizon = f"{days}d"
             value = item.get("horizons", {}).get(horizon)

@@ -6,7 +6,7 @@ Hệ thống nghiên cứu định lượng OKX Spot cho BTC-USDT, ETH-USDT và 
 
 | Hạng mục | Hiện trạng |
 |---|---|
-| Phiên bản package | Python `0.10.0` / Rust `0.8.0` |
+| Phiên bản package | Python `0.11.0` / Rust `0.9.0` |
 | Môi trường | Python `>=3.11`, Rust `>=1.85` |
 | Thị trường | OKX Spot: `BTC-USDT`, `ETH-USDT`, `SOL-USDT` |
 | Khung phân tích chính | `1H`, `4H`, `1D`; xác nhận ngắn hạn `30S`, `5M`, `15M` |
@@ -868,7 +868,7 @@ Probability engine v3 giữ nguyên ba nhánh thống kê block-bootstrap / Stud
 - `lower_wick = ln(min(open_t, close_t) / low_t)`
 - `relative_volume = ln((volume_t + 1) / (EMA_{t-1} + 1))`
 
-Nhánh block-bootstrap lấy mẫu cả vector 5 chiều theo block để giữ quan hệ đồng thời và phần nào cấu trúc phụ thuộc thời gian của nến. Nhánh Student-t/Gaussian sinh lợi suất đóng cửa theo phân phối tương ứng rồi ghép với gap/râu nến/volume shape lấy mẫu từ lịch sử. Các trường hợp thiếu OHLCV hợp lệ bị loại; không tự bịa high/low.
+Nhánh block-bootstrap lấy mẫu cả vector 5 chiều theo block để giữ quan hệ đồng thời và phần nào cấu trúc phụ thuộc thời gian của nến. Nhánh Student-t/Gaussian sinh lợi suất đóng cửa theo phân phối tương ứng rồi ghép với gap/râu nến/volume shape lấy mẫu từ lịch sử. Nếu dữ liệu có nến OHLCV không hợp lệ, engine fail-closed; không tự nội suy hoặc bịa high/low.
 
 Mỗi path được đánh giá riêng, bổ sung:
 - realized volatility bình quân theo từng nến, không annualize;
@@ -877,7 +877,7 @@ Mỗi path được đánh giá riêng, bổ sung:
 - tỷ lệ volume dự báo so EMA lịch sử;
 - first-touch trong path: mục tiêu **+1,5% net sau phí** trước ngưỡng bất lợi **-5% gross**, hoặc ngược lại.
 
-**Quan trọng:** barrier dựa vào high/low nến mô phỏng, không phải tick thật. Nếu high và low của cùng một nến cùng chạm hai ngưỡng, engine đánh dấu *ambiguous* (không đoán thứ tự). Kết quả này chưa mô phỏng spread, order book, slippage, latency hoặc khả năng khớp; không tự tạo lệnh hay sửa BUY/SELL/risk gate. Dữ liệu volume chỉ là tỷ lệ tương đối theo EMA, không phải dự báo volume tuyệt đối đã hiệu chuẩn.
+**Quan trọng:** barrier dựa vào high/low nến mô phỏng, không phải tick thật. Nếu high và low của cùng một nến cùng chạm hai ngưỡng, engine đánh dấu *ambiguous* (không đoán thứ tự). Mốc -5% là thước đo bất lợi để so sánh kịch bản, **không phải yêu cầu cắt lỗ** và không ghi đè quy tắc bán/risk gate hiện tại. Kết quả chưa mô phỏng spread, order book, slippage, latency hoặc khả năng khớp; không tự tạo lệnh hay sửa BUY/SELL/risk gate. Dữ liệu volume chỉ là tỷ lệ tương đối theo EMA, không phải dự báo volume tuyệt đối đã hiệu chuẩn.
 
 ### KiT-inspired: tách hướng giá khỏi độ lớn và độ bất định
 

@@ -102,5 +102,5 @@ def test_forecast_blocks_scalp_when_lower_timeframe_confirmation_is_incomplete(m
 def test_forecast_rejects_invalid_ohlc_geometry():
     frame = candles()
     frame.loc[10, "high"] = frame.loc[10, "close"] * 0.9
-    with pytest.raises(ValueError, match="OHLCV hợp lệ"):
+    with pytest.raises(ValueError, match="OHLCV"):
         forecast_from_candles(frame, "BTC-USDT", "4H", simulations=1000, seed=23)

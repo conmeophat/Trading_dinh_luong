@@ -896,3 +896,19 @@ Lõi Rust hiện có:
 Trong JSON kết quả, `probability_engine.engine` có giá trị `rust` và `algorithm` là `rust_monte_carlo_ensemble_v2` để xác nhận engine thực sự được gọi. Mỗi model con có thống kê riêng và ensemble vẫn giữ trọng số 50/30/20.
 
 **Giới hạn không thay đổi:** đây vẫn là mô phỏng phân phối lợi nhuận cuối kỳ, chưa phải xác suất giá chạm TP trước SL theo đường đi từng nến. Nó chưa thay thế walk-forward/out-of-sample calibration, không dự báo được tin tức bất ngờ, và không mô phỏng đầy đủ order book, spread, slippage hay khớp lệnh thực. Sai số chuẩn Monte Carlo chỉ đo nhiễu do số lần lấy mẫu, không đo sai số mô hình.
+
+### 12. Xác nhận đa khung ngắn hạn 30S / 5M / 15M
+
+Các khung chính của mô hình xác suất vẫn là **1H, 4H, 1D**. Mỗi lần chạy forecast, engine tự tải thêm ba khung xác nhận ngắn hạn để kiểm tra thời điểm vào lệnh/scalp:
+
+| Khung | Nguồn nến | Trọng số trong điểm xác nhận |
+|---|---|---:|
+| 30 giây (`30S`) | Gộp 30 nến OKX `1s` đã đóng thành một nến 30 giây | 15% |
+| 5 phút (`5M`) | Nến native OKX `5m` | 35% |
+| 15 phút (`15M`) | Nến native OKX `15m` | 50% |
+
+OKX không cung cấp bar native 30 giây. Adapter chỉ tạo `30S` từ dữ liệu `1s` thực tế; không nội suy từ nến 1 phút. Mỗi nến 30 giây chỉ được chấp nhận khi đủ 30 nến 1 giây đã đóng, vì vậy bucket cuối chưa hoàn chỉnh hoặc thiếu giây sẽ bị loại. Endpoint OKX giới hạn dữ liệu nến `1s` trong ba tháng gần nhất; ứng dụng hiện tải tối đa 9.000 nến 1 giây mỗi tài sản cho khung hỗ trợ 30S, tương đương khoảng 2 giờ 30 phút dữ liệu gần nhất trước khi gộp. Khung 5M và 15M hiện tải tối đa 300 nến đã đóng mỗi khung.
+
+Bộ xác nhận chạy từng tập nến qua Rust Quant. Điểm tổng là trung bình có trọng số 15% / 35% / 50%; trạng thái `BULLISH_CONFIRMED` chỉ xuất hiện khi ít nhất **2/3 khung** có xác nhận tăng và điểm tổng từ **+15** trở lên. Nếu 5M hoặc 15M có risk gate chặn, xác nhận bullish bị chặn. Dữ liệu hỗ trợ thiếu sẽ tạo trạng thái `INCOMPLETE_SUPPORTING_DATA`; forecast chính vẫn trả kết quả nhưng scalp gate chuyển sang `BLOCKED_INTRADAY_CONFIRMATION_UNAVAILABLE`. Tín hiệu giảm/rủi ro ở các khung hỗ trợ cũng chặn scalp theo chính sách.
+
+Các trọng số và ngưỡng trên là quy tắc xác nhận thử nghiệm, không phải xác suất thắng đã hiệu chuẩn. 30S là khung nhiễu cao, chỉ có vai trò phụ; không được dùng riêng để đảo ngược xu hướng chính 1H/4H/1D. Việc lấy đủ dữ liệu 1s tốn nhiều request hơn so với khung nến phút; nếu OKX không trả đủ dữ liệu, engine không tự tạo nến giả mà đánh dấu khung đó không khả dụng.

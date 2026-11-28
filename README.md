@@ -858,6 +858,27 @@ python -m pytest -q
 ```
 
 
+### KiT-inspired nâng cấp path-wise OHLCV scenarios
+
+Probability engine v3 giữ nguyên ba nhánh thống kê block-bootstrap / Student-t / Gaussian, nhưng mỗi kịch bản nay được dựng thành chuỗi **OHLC mô phỏng**, dựa trên 5 đặc trưng log-ratio đã tính nhân quả từ nến đóng:
+
+- `gap = ln(open_t / close_{t-1})`
+- `body = ln(close_t / open_t)`
+- `upper_wick = ln(high_t / max(open_t, close_t))`
+- `lower_wick = ln(min(open_t, close_t) / low_t)`
+- `relative_volume = ln((volume_t + 1) / (EMA_{t-1} + 1))`
+
+Nhánh block-bootstrap lấy mẫu cả vector 5 chiều theo block để giữ quan hệ đồng thời và phần nào cấu trúc phụ thuộc thời gian của nến. Nhánh Student-t/Gaussian sinh lợi suất đóng cửa theo phân phối tương ứng rồi ghép với gap/râu nến/volume shape lấy mẫu từ lịch sử. Các trường hợp thiếu OHLCV hợp lệ bị loại; không tự bịa high/low.
+
+Mỗi path được đánh giá riêng, bổ sung:
+- realized volatility bình quân theo từng nến, không annualize;
+- maximum drawdown theo các close mô phỏng, P50/P90/P95/tệ nhất và Expected Shortfall 5%;
+- maximum adverse/favorable excursion dùng low/high mô phỏng;
+- tỷ lệ volume dự báo so EMA lịch sử;
+- first-touch trong path: mục tiêu **+1,5% net sau phí** trước ngưỡng bất lợi **-5% gross**, hoặc ngược lại.
+
+**Quan trọng:** barrier dựa vào high/low nến mô phỏng, không phải tick thật. Nếu high và low của cùng một nến cùng chạm hai ngưỡng, engine đánh dấu *ambiguous* (không đoán thứ tự). Kết quả này chưa mô phỏng spread, order book, slippage, latency hoặc khả năng khớp; không tự tạo lệnh hay sửa BUY/SELL/risk gate. Dữ liệu volume chỉ là tỷ lệ tương đối theo EMA, không phải dự báo volume tuyệt đối đã hiệu chuẩn.
+
 ### KiT-inspired: tách hướng giá khỏi độ lớn và độ bất định
 
 Tham khảo nghiên cứu trong [Luciferbobo/KiT](https://github.com/Luciferbobo/KiT), engine bổ sung hai thống kê trên **phân phối lợi suất cuối kỳ của các kịch bản Monte Carlo**:

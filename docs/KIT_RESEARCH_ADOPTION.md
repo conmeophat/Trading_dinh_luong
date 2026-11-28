@@ -70,13 +70,7 @@ KiT có commission, transfer fee, stamp duty, slippage và kiểm tra giới h�
 
 Telegram/CLI forecast in thêm hai trường này. Có test Rust cho trường hợp hai path đối nghịch để chứng minh hướng có thể triệt tiêu trong mean nhưng magnitude và dispersion vẫn dương; Python integration test kiểm tra schema có trường mới.
 
-**Quan trọng:** đây là phân phối lợi suất cuối kỳ, không phải phân phối của toàn bộ đường giá theo thời gian. Engine hiện không lưu từng nến của mỗi path, nên chưa cung cấp:
-- xác suất TP chạm trước SL;
-- maximum drawdown thực sự theo từng path;
-- intrapath realized volatility;
-- xác suất quét thanh khoản hoặc khớp lệnh theo order book.
-
-Do đó hai trường mới chỉ là chỉ số nghiên cứu và chưa được dùng để tăng/giảm phân bổ hoặc sửa risk gate.
+**Giới hạn của hai trường terminal:** chúng chỉ tóm tắt phân phối lợi suất cuối kỳ, không thay thế thống kê của toàn bộ đường đi. Probability engine v3 bổ sung OHLC paths mô phỏng ở mục 6 bên dưới; đây là mô phỏng dựa trên candle-shape lịch sử, chưa phải forecast path từ một foundation model đã huấn luyện. Cả hai nhóm chỉ số vẫn là nghiên cứu, chưa được dùng để tăng/giảm phân bổ hoặc sửa risk gate.
 
 ## 4. Vì sao chưa nhúng trực tiếp mô hình KiT?
 
@@ -94,7 +88,7 @@ Repository KiT ghi license AGPL-3.0. Nhánh này **không sao chép mã nguồn,
 
 1. Thu thập chuỗi dự báo và kết quả đã hết hạn cho BTC/ETH/SOL; hiệu chuẩn từng asset × horizon, không gộp mọi cặp.
 2. So sánh ensemble hiện tại với baseline trailing volatility, bootstrap-only và Student-t-only trên các cửa sổ walk-forward.
-3. Nếu thống kê terminal cho thấy có ích, xây dựng path-wise simulator giữ đủ từng bước giá (không chỉ terminal return), sau đó mới nghiên cứu TP-before-SL, path max drawdown và barrier risk.
+3. Benchmark path-wise OHLC simulator v3 với dữ liệu ngoài mẫu và baseline; kiểm tra sai số first-touch, max drawdown, adverse excursion và độ bền theo regime.
 4. Chỉ thêm risk budget dựa trên quantile/ES khi đạt số mẫu tối thiểu và kiểm định ngoài mẫu; giữ nguyên hard risk gates nếu dữ liệu không đủ.
 5. Chỉ thử nghiệm KiT checkpoint trong một adapter tùy chọn, cô lập, không phải dependency mặc định. Bắt đầu bằng inference/paper-trading trên cùng dữ liệu OKX và cùng chi phí, sau đó mới so sánh với champion.
 
@@ -116,6 +110,7 @@ Các chỉ số path-wise bao gồm realized volatility theo mỗi nến, max dr
 Bộ first-touch nghiên cứu so sánh:
 - ngưỡng mục tiêu lợi nhuận ròng +1,5% sau phí hai chiều;
 - ngưỡng bất lợi -5% gross so với giá đầu vào.
+Tần suất chạm hai ngưỡng được phân loại theo đường OHLC từng nến. Khi cả high và low trong cùng một nến chạm hai phía, engine ghi nhận tình trạng mơ hồ; không suy diễn thứ tự trong nến.
 
 Nếu high và low mô phỏng của cùng một nến cùng chạm hai ngưỡng, kết quả được đưa vào nhóm `ambiguous`, không tự phỏng đoán thứ tự. Đây chỉ là first-touch theo OHLC nến mô phỏng; không phải xác suất khớp lệnh hoặc đường đi tick thực tế.
 

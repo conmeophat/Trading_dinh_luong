@@ -60,6 +60,35 @@ def test_feature_matrix_is_bounded_finite_and_has_sixteen_multi_horizon_features
     assert np.max(np.abs(features)) <= 10.0
 
 
+
+def test_market_features_are_causal_and_do_not_read_future_candles():
+    frame = market_frame(600)
+    baseline = rl._feature_matrix(frame)
+
+    changed_future = frame.copy()
+    changed_future.loc[300:, "close"] *= 1.35
+    changed_future.loc[300:, "high"] *= 1.35
+    changed_future.loc[300:, "low"] *= 1.35
+    changed_future.loc[300:, "volume"] *= 4.0
+
+    revised = rl._feature_matrix(changed_future)
+    np.testing.assert_allclose(baseline[:300], revised[:300], rtol=0.0, atol=1e-12)
+
+
+def test_inference_requires_full_168_hour_feature_history(tmp_path):
+    model_path = tmp_path / "reinforcement_model.json"
+    rl._atomic_json(model_path, {"model": trained_model()})
+
+    result = rl.infer_active_policy(
+        market_frame(100),
+        model_path=model_path,
+        position_net_return_pct=None,
+    )
+
+    assert result["status"] == "INSUFFICIENT_POLICY_CANDLES"
+    assert result["action"] == "BLOCK_NEW_ENTRY"
+
+
 def test_historical_episodes_cover_market_states_and_create_three_action_experiences():
     episodes = rl._make_episodes({"BTC": market_frame()}, fee_rate=0.001)
     assert len(episodes) >= 100

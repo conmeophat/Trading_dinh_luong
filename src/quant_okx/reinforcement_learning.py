@@ -1,10 +1,9 @@
-"""Drawdown-triggered DQN learning with strict walk-forward promotion gates.
+"""Drawdown-triggered deep DQN learning with challenger-versus-champion gates.
 
-Training uses public OKX OHLCV only. The user's manual portfolio ledger is
-consulted solely to detect a net loss threshold; quantities, entry prices and
-loss percentages are never written to the publishable model artifact.
-The learned policy only gates future research entries. It cannot submit,
-close, average down, or override the existing +1.5% net-profit exit guard.
+Training uses public OKX OHLCV only and spans multiple market regimes. The
+manual portfolio ledger is consulted solely to detect a net loss threshold;
+private balances and position details are never published with model weights.
+The policy only gates future research entries and cannot place orders or exits.
 """
 from __future__ import annotations
 
@@ -31,7 +30,7 @@ from .portfolio_store import ASSETS, PortfolioStore
 LOG = logging.getLogger("quant_okx.reinforcement")
 LOSS_TRIGGER_PCT = -10.0
 LOSS_RESET_PCT = -8.0
-MIN_EPISODES = 60
+MIN_EPISODES = 300
 HIDDEN_RUST_EPOCHS = 40
 FEATURE_NAMES = [
     "market_drawdown_from_recent_peak_scaled",
@@ -158,13 +157,10 @@ def _make_episodes(
         features = _feature_matrix(frame)
         timestamps = pd.to_datetime(frame["timestamp"], utc=True, errors="coerce")
         for index in range(168, len(frame) - horizon - 1, 3):
-            # Historical examples simulate buying 7 days earlier, so the
-            # first feature matches the live position's net return context.
-            simulated_position_return = close[index] / max(close[index - 168], 1e-12) - 1.0
-            # Filter on a hypothetical seven-day losing position, but feed the
-            # same market-structure feature vector to training and live inference.
-            if simulated_position_return > -0.08:
-                continue
+            # Train across bull, bear, range and volatility regimes. A real
+            # portfolio loss triggers a refresh, but must not bias all training
+            # examples toward drawdowns only. Training and live state semantics
+            # remain identical: market OHLCV features only.
             state = features[index].copy()
             next_index = min(index + horizon, len(frame) - 1)
             next_state = features[next_index].copy()
@@ -210,12 +206,16 @@ def _rust_experiences(episodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "action": action,
                 "reward": reward,
                 "next_state": episode["next_state"],
-                "done": action == 0,
+                "done": False,
             })
     return result
 
 
-def _evaluate_model(model: dict[str, Any], episodes: list[dict[str, Any]]) -> dict[str, Any]:
+
+def _policy_rollout(
+    model: dict[str, Any],
+    episodes: list[dict[str, Any]],
+) -> tuple[np.ndarray, np.ndarray]:
     rewards: list[float] = []
     actions: list[int] = []
     for episode in episodes:
@@ -226,9 +226,12 @@ def _evaluate_model(model: dict[str, Any], episodes: list[dict[str, Any]]) -> di
         action = int(prediction["action_index"])
         actions.append(action)
         rewards.append(float(episode["rewards"][action]))
-    values = np.asarray(rewards, dtype=np.float64)
-    action_values = np.asarray(actions, dtype=np.int64)
-    non_block = float(np.mean(action_values != 0)) if len(actions) else 0.0
+    return np.asarray(rewards, dtype=np.float64), np.asarray(actions, dtype=np.int64)
+
+
+def _evaluate_model(model: dict[str, Any], episodes: list[dict[str, Any]]) -> dict[str, Any]:
+    values, action_values = _policy_rollout(model, episodes)
+    non_block = float(np.mean(action_values != 0)) if len(action_values) else 0.0
     return {
         "episodes": len(episodes),
         "mean_reward_pct": round(float(np.mean(values)), 6) if len(values) else None,
@@ -243,8 +246,28 @@ def _evaluate_model(model: dict[str, Any], episodes: list[dict[str, Any]]) -> di
     }
 
 
+def _paired_bootstrap_lower_bound(
+    candidate_rewards: np.ndarray,
+    champion_rewards: np.ndarray,
+    *,
+    draws: int = 1000,
+    seed: int = 20261128,
+) -> float | None:
+    if len(candidate_rewards) != len(champion_rewards) or len(candidate_rewards) < 30:
+        return None
+    differences = np.asarray(candidate_rewards - champion_rewards, dtype=np.float64)
+    if not np.isfinite(differences).all():
+        return None
+    rng = np.random.default_rng(seed)
+    means = np.empty(draws, dtype=np.float64)
+    for index in range(draws):
+        sample = rng.choice(differences, size=len(differences), replace=True)
+        means[index] = float(np.mean(sample))
+    return float(np.quantile(means, 0.05))
+
+
 def _promote_validation(metrics: dict[str, Any]) -> tuple[bool, str]:
-    if metrics["episodes"] < 10:
+    if metrics["episodes"] < 50:
         return False, "VALIDATION_SAMPLE_TOO_SMALL"
     mean_reward = metrics["mean_reward_pct"]
     p05_reward = metrics["p05_reward_pct"]
@@ -255,7 +278,14 @@ def _promote_validation(metrics: dict[str, Any]) -> tuple[bool, str]:
         return False, "TAIL_LOSS_LIMIT_FAILED"
     if non_block_rate < 0.05:
         return False, "POLICY_HAS_NO_VALIDATED_ENTRY_COVERAGE"
-    return True, "WALK_FORWARD_VALIDATION_PASSED"
+    if "incremental_mean_reward_pct" in metrics:
+        incremental = metrics.get("incremental_mean_reward_pct")
+        lower_bound = metrics.get("incremental_reward_ci95_lower_pct")
+        if incremental is None or incremental < 0.02:
+            return False, "CHALLENGER_DID_NOT_IMPROVE_ENOUGH_VS_CHAMPION"
+        if lower_bound is None or lower_bound <= 0.0:
+            return False, "CHALLENGER_IMPROVEMENT_NOT_STATISTICALLY_SUPPORTED"
+    return True, "WALK_FORWARD_AND_CHAMPION_COMPARISON_PASSED"
 
 
 def _publish_model_to_github(document: dict[str, Any]) -> str:
@@ -314,6 +344,12 @@ def _load_active_model(path: Path) -> dict[str, Any] | None:
         model = document.get("model")
         if not isinstance(model, dict):
             return None
+        if model.get("schema_version") != 2:
+            LOG.warning("Ignoring legacy or incompatible DQN checkpoint; a v2 model is required.")
+            return None
+        if model.get("action_names") != ACTION_NAMES:
+            LOG.warning("Ignoring DQN checkpoint with an incompatible action set.")
+            return None
         return model
     except (OSError, json.JSONDecodeError):
         LOG.exception("Could not load local DQN model")
@@ -332,9 +368,9 @@ def _train_and_promote(
         asset = instrument.split("-", 1)[0]
         try:
             candles = client.get_history_candles(
-                instrument, "1H", limit=3000, closed_only=True
+                instrument, "1H", limit=5000, closed_only=True
             )
-            if len(candles) >= 100:
+            if len(candles) >= 300:
                 candles_by_asset[asset] = candles
             else:
                 data_errors[asset] = f"Chỉ có {len(candles)} nến 1H."
@@ -351,7 +387,7 @@ def _train_and_promote(
         }
 
     split = int(len(episodes) * 0.80)
-    split = min(max(split, MIN_EPISODES // 2), len(episodes) - 10)
+    split = min(max(split, 180), len(episodes) - 50)
     validation_start = pd.Timestamp(episodes[split]["timestamp"])
     # Remove a six-hour embargo between train and validation so no training
     # reward horizon can overlap the first validation decision.
@@ -364,7 +400,7 @@ def _train_and_promote(
         episode for episode in episodes
         if pd.Timestamp(episode["timestamp"]) >= validation_start
     ]
-    if len(training_episodes) < MIN_EPISODES // 2 or len(validation_episodes) < 10:
+    if len(training_episodes) < 180 or len(validation_episodes) < 50:
         return {
             "status": "NOT_PROMOTED_INSUFFICIENT_WALK_FORWARD_DATA",
             "episodes": len(episodes),
@@ -396,12 +432,26 @@ def _train_and_promote(
     ))
     candidate_model = trained["model"]
     validation = _evaluate_model(candidate_model, validation_episodes)
+    if existing_model is not None:
+        candidate_rewards, _ = _policy_rollout(candidate_model, validation_episodes)
+        champion_rewards, champion_actions = _policy_rollout(existing_model, validation_episodes)
+        paired_difference = candidate_rewards - champion_rewards
+        validation["champion_mean_reward_pct"] = round(float(np.mean(champion_rewards)), 6)
+        validation["incremental_mean_reward_pct"] = round(float(np.mean(paired_difference)), 6)
+        lower_bound = _paired_bootstrap_lower_bound(candidate_rewards, champion_rewards)
+        validation["incremental_reward_ci95_lower_pct"] = (
+            round(lower_bound, 6) if lower_bound is not None else None
+        )
+        validation["champion_action_counts"] = {
+            ACTION_NAMES[index]: int(np.count_nonzero(champion_actions == index))
+            for index in range(len(ACTION_NAMES))
+        }
     promoted, reason = _promote_validation(validation)
 
     result: dict[str, Any] = {
         "status": "PROMOTED" if promoted else "NOT_PROMOTED_VALIDATION_FAILED",
         "reason": reason,
-        "algorithm": "native_rust_deep_q_network_replay_v1",
+        "algorithm": "native_rust_dueling_double_dqn_per_v2",
         "training": trained["stats"],
         "validation": validation,
         "validation_policy": {
@@ -410,6 +460,8 @@ def _train_and_promote(
             "minimum_mean_reward_pct": 0.05,
             "minimum_p05_reward_pct": -4.0,
             "minimum_non_block_action_rate": 0.05,
+            "minimum_incremental_vs_champion_pct": 0.02,
+            "champion_comparison_ci95_lower_bound_must_exceed_pct": 0.0,
         },
         "market_data": {
             "source": "OKX public Spot 1H OHLCV",
@@ -423,9 +475,9 @@ def _train_and_promote(
         return result
 
     document = {
-        "schema_version": 1,
+        "schema_version": 2,
         "model": candidate_model,
-        "algorithm": "native_rust_deep_q_network_replay_v1",
+        "algorithm": "native_rust_dueling_double_dqn_per_v2",
         "feature_names": FEATURE_NAMES,
         "action_names": ACTION_NAMES,
         "trained_at_utc": _utc_now(),

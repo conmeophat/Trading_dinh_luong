@@ -6,13 +6,13 @@ Hệ thống nghiên cứu định lượng OKX Spot cho BTC-USDT, ETH-USDT và 
 
 | Hạng mục | Hiện trạng |
 |---|---|
-| Phiên bản package | Python `0.9.0` / Rust `0.7.0` |
+| Phiên bản package | Python `0.10.0` / Rust `0.8.0` |
 | Môi trường | Python `>=3.11`, Rust `>=1.85` |
 | Thị trường | OKX Spot: `BTC-USDT`, `ETH-USDT`, `SOL-USDT` |
 | Khung phân tích chính | `1H`, `4H`, `1D`; xác nhận ngắn hạn `30S`, `5M`, `15M` |
 | Động cơ | Native Rust qua PyO3; Python phụ trách dữ liệu, cấu hình, điều phối và giao diện Telegram/CLI |
 | Quản lý tài khoản | Sổ vị thế cục bộ `data/portfolio_state.json`; hiện nhập/đối soát thủ công |
-| Học tăng cường | DQN tự kiểm tra vị thế lỗ ròng từ 10%; chỉ được dùng để lọc phân bổ mua mới ở `/recommend` |
+| Học tăng cường | Dueling Double DQN v2: mạng sâu 16 → 64 → 64 → 32, PER và 16 đặc trưng đa thời hạn; chỉ lọc phân bổ mua mới ở `/recommend` |
 | Thực thi lệnh | Chưa gửi lệnh mua/bán thật lên OKX; các kế hoạch và phân bổ chỉ là nghiên cứu/tham khảo |
 
 ### Các nhóm chức năng
@@ -970,29 +970,52 @@ Bộ xác nhận chạy từng tập nến qua Rust Quant. Điểm tổng là tr
 Các trọng số và ngưỡng trên là quy tắc xác nhận thử nghiệm, không phải xác suất thắng đã hiệu chuẩn. 30S là khung nhiễu cao, chỉ có vai trò phụ; không được dùng riêng để đảo ngược xu hướng chính 1H/4H/1D. Việc lấy đủ dữ liệu 1s tốn nhiều request hơn so với khung nến phút; nếu OKX không trả đủ dữ liệu, engine không tự tạo nến giả mà đánh dấu khung đó không khả dụng.
 
 
-### 9. Học tăng cường DQN tự động khi vị thế lỗ ròng từ 10%
+### 9. Học tăng cường sâu Dueling Double DQN v2
 
-Python **0.9.0** / Rust **0.7.0** bổ sung bộ học tăng cường DQN native Rust (mạng neural 8 → 12 → 3, ReLU, experience replay, target network và Q-learning). Đây là bộ lọc khuyến nghị cho **cơ hội mua mới**; không phải bot tự giao dịch.
+Python `0.10.0` / Rust `0.8.0` nâng cấp bộ não từ DQN một tầng ẩn nhỏ sang **Deep Dueling Double DQN với Prioritized Experience Replay (PER)**. Mô hình chạy native Rust, không phụ thuộc PyTorch/libtorch. Nó là bộ lọc cơ hội mua mới cho Telegram `/recommend`, không phải bot tự giao dịch.
 
-#### Kích hoạt tự động
+#### Kiến trúc mạng
 
-- Telegram bot kiểm tra sổ vị thế mỗi 5 phút khi `run_forever()` đang hoạt động.
-- Giá hiện tại lấy từ public OKX ticker. PNL ròng ước tính tính cả phí mua và phí bán theo cấu hình `OKX_FEE_RATE`.
-- Khi vị thế trong sổ tài sản có PNL ròng **<= -10%**, hệ thống tạo một sự kiện học cho định danh vị thế đó. Một vị thế chỉ kích hoạt một lần trong một đợt giảm; nếu phục hồi lên trên **-8%**, bộ đếm được đặt lại. Nếu dữ liệu chưa đủ hoặc kiểm định thất bại, có thể thử lại sau 6 giờ.
-- Dữ liệu huấn luyện lấy nến Spot 1H công khai của BTC/ETH/SOL, tối đa 3.000 nến mỗi tài sản. Episode chỉ được chọn khi một vị thế mô phỏng 7 ngày giảm ít nhất 8%; vector đầu vào của DQN vẫn là đặc trưng thị trường 1H (cùng định nghĩa ở huấn luyện và suy luận). Sau đó sinh reward cho ba hành động: `BLOCK_NEW_ENTRY`, `ALLOW_SMALL_RESEARCH_ENTRY`, `WAIT_FOR_CONFIRMATION`.
-- Tập dữ liệu chia theo thời gian: 80% trước dùng để huấn luyện, phần sau dùng kiểm định walk-forward; có khoảng embargo 6 giờ để tránh reward horizon ở tập huấn luyện chồng lấn với tập kiểm định.
+- Đầu vào: **16 đặc trưng** lấy từ nến 1H đã đóng, gồm drawdown 48h/168h, lợi suất 1h/4h/24h/168h, volatility 24h/168h, khoảng cách EMA20h/EMA120h, độ lệch EMA, volume ratio, biên độ nến, RSI14, MACD histogram và vị trí giá trong biên độ 24h.
+- Mạng dùng ba tầng ẩn ReLU **64 → 64 → 32**.
+- Nhánh Dueling tách ước lượng giá trị trạng thái `V(s)` và lợi thế hành động `A(s,a)`, sau đó ghép thành Q-value cho ba hành động: `BLOCK_NEW_ENTRY`, `ALLOW_SMALL_RESEARCH_ENTRY`, `WAIT_FOR_CONFIRMATION`.
+- Double DQN: mạng online chọn hành động kế tiếp, target network đánh giá hành động đó để giảm xu hướng phóng đại Q-value.
+- PER: ưu tiên trải nghiệm có TD-error lớn; alpha = 0,60, beta bắt đầu 0,40 và tăng dần.
+- Loss Huber, gradient clipping, target network đồng bộ mỗi 200 cập nhật; seed xác định để tái lập huấn luyện.
 
-#### Điều kiện tự động nâng phiên bản
+Đây là mạng neural sâu nhỏ dành cho tập dữ liệu OHLCV cỡ vừa, không phải Transformer/LSTM quy mô lớn. Độ sâu nhiều hơn không tự động đồng nghĩa mô hình dự báo chính xác hơn.
 
-Mô hình mới **chỉ** thay thế mô hình hiện tại nếu có tối thiểu 60 episode lịch sử và tối thiểu 10 episode kiểm định, reward trung bình trên holdout ít nhất +0,05%, phân vị reward P05 không thấp hơn -4%, và policy chọn hành động không-block trên ít nhất 5% mẫu kiểm định. Nếu trượt bất kỳ cổng nào, mô hình cũ được giữ nguyên. Đây là cổng nghiên cứu thử nghiệm, chưa chứng minh lợi nhuận thực tế.
+#### Kích hoạt và dữ liệu huấn luyện
 
-Khi được promote, checkpoint đã làm sạch (chỉ chứa trọng số neural network, phiên bản và thống kê kiểm định) được lưu cục bộ ở `data/reinforcement_model.json`. Trạng thái sự kiện cục bộ lưu ở `data/reinforcement_learning_state.json`. Cả hai đã được `.gitignore` để không đưa số dư, giá vốn, số lượng hoặc lịch sử vị thế riêng tư vào Git. Repository không cần có sẵn `models/reinforcement/active.json`: file này chỉ được tạo/cập nhật sau khi một lần huấn luyện vượt toàn bộ cổng kiểm định và publisher GitHub hoạt động thành công.
+- Telegram bot kiểm tra sổ vị thế mỗi 5 phút khi long-polling đang hoạt động.
+- PnL ròng ước tính tính cả phí mua và phí bán. Vị thế có PnL ròng **<= -10%** kích hoạt một đợt huấn luyện; khi hồi phục trên **-8%**, trạng thái trigger được đặt lại. Khi dữ liệu/kiểm định thiếu, hệ thống có thể thử lại sau 6 giờ.
+- Nguồn huấn luyện: OKX public Spot OHLCV 1H của BTC/ETH/SOL, lấy tối đa 5.000 nến mỗi tài sản (hoặc số nến API thực tế còn cung cấp).
+- Tập ví dụ bao phủ nhiều trạng thái tăng, giảm, đi ngang và biến động; không chỉ chọn các đoạn giảm sâu. Trigger từ vị thế lỗ quyết định **khi nào huấn luyện lại**, không quyết định loại trạng thái thị trường duy nhất được phép học.
+- Mỗi trạng thái lịch sử mô phỏng ba hành động. Reward của hành động vào ngay dựa trên lợi suất sau phí trong cửa sổ 6 giờ và mức adverse excursion; hành động chờ xét xác nhận sau 3 giờ. Đây là reward mô phỏng trên OHLCV, không phải lịch sử lệnh khớp thật.
+- Cửa sổ dữ liệu được chia theo thời gian 80% train / 20% holdout, với embargo 6 giờ. Cần tối thiểu 300 episode tổng, ít nhất 180 episode train và 50 episode holdout.
 
-#### Tự động xuất bản checkpoint lên GitHub
+#### Điều kiện promote — model mới phải vượt model hiện tại
 
-Để bot có quyền cập nhật duy nhất file mô hình trong repository riêng tư, cần cấu hình **một lần** GitHub Fine-grained Personal Access Token chỉ có quyền `Contents: Read and write` cho repository này. Không gửi token cho người khác và không đưa token vào Git.
+Mô hình challenger chỉ được thay thế champion nếu cùng vượt các cổng holdout:
+- Reward trung bình >= **+0,05%**.
+- Phân vị reward P05 >= **-4%**.
+- Tỷ lệ hành động không-block >= **5%**.
 
-Trên PowerShell trước khi chạy bot:
+Khi đã có champion v2, challenger còn phải:
+- Cải thiện reward trung bình so với champion ít nhất **+0,02 điểm phần trăm**.
+- Cận dưới một phía 95% của paired bootstrap trên chênh lệch reward phải lớn hơn 0.
+
+Nếu bất kỳ cổng nào thất bại, giữ nguyên champion. Nếu không có đủ dữ liệu, không promote. Đây là bộ lọc chống suy giảm model, không phải bằng chứng lợi nhuận tương lai.
+
+#### Checkpoint và đồng bộ GitHub
+
+- Model local: `data/reinforcement_model.json`.
+- Trạng thái trigger local: `data/reinforcement_learning_state.json`.
+- Checkpoint trên repository sau khi promote: `models/reinforcement/active.json`.
+- Checkpoint DQN v2 có schema riêng; checkpoint v1 cũ không được nạp vào kiến trúc mới. Nếu local có bản cũ nhưng repository checkout có bản v2 hợp lệ, ứng dụng sẽ thử dùng bản v2.
+- Chỉ trọng số neural network và thống kê kiểm định tổng hợp được xuất bản; không đưa số dư, giá vốn, số lượng coin, dữ liệu P2P, token hoặc lịch sử vị thế vào artifact.
+
+Để bot được phép cập nhật checkpoint lên repository riêng tư, tạo GitHub Fine-grained Personal Access Token chỉ có quyền `Contents: Read and write` cho repository này. Lưu token trong `.env` hoặc Secrets/Variables của worker, không gửi token trong chat và không commit token.
 
 ```powershell
 $env:GITHUB_TOKEN = "github_pat_TOKEN_CUA_BAN"
@@ -1001,17 +1024,14 @@ $env:RL_GITHUB_MODEL_PATH = "models/reinforcement/active.json"
 python -m quant_okx.telegram_bot
 ```
 
-Có thể cấu hình các biến tương tự trong phần Environment Variables của máy chủ đang chạy bot. Khi DQN vượt kiểm định, publisher tự tạo/cập nhật `models/reinforcement/active.json` bằng một commit trên nhánh `main`. Nếu chưa cấu hình `GITHUB_TOKEN`, mô hình vẫn được cập nhật cục bộ nhưng báo `LOCAL_MODEL_ACTIVE_GITHUB_TOKEN_NOT_CONFIGURED`; không giả vờ đã đồng bộ GitHub.
+Nếu không có `GITHUB_TOKEN`, checkpoint có thể được promote local nhưng không được coi là đã đồng bộ GitHub. Lệnh `/learning` kiểm tra ngay và hiển thị trạng thái; monitor tự chạy mỗi 5 phút trong khi Telegram bot còn hoạt động.
 
-Lệnh Telegram: `/learning` để kiểm tra ngay và xem lần học gần nhất. Bộ giám sát tự chạy mỗi 5 phút trong khi bot đang hoạt động.
+#### Hàng rào an toàn
 
-#### Hàng rào an toàn không thể bị DQN ghi đè
-
-- Nếu vị thế hiện tại đang lỗ ròng từ 10% trở lên, một cổng an toàn cứng trong lệnh `/recommend` luôn chặn mọi phân bổ mua/DCA mới cho chính tài sản đó, kể cả khi chưa có checkpoint DQN hoặc huấn luyện chưa đạt điều kiện promote.
-- Nếu policy không cho phép `ALLOW_SMALL_RESEARCH_ENTRY`, tài khoản không được cấp ngân sách mua mới cho tài sản đó. Nếu cho phép, phân bổ nghiên cứu bị giới hạn tối đa 10% hạn mức triển khai và tối đa 10% USDT; không tự gửi lệnh.
-- DQN hiện được áp dụng vào bước phân bổ nghiên cứu tài khoản của Telegram `/recommend`; chưa thay thế tín hiệu ở mọi lệnh `/report`, `/brain`, CLI hay backtest.
-- DQN không tự đặt lệnh, không tự DCA, không tự bán, không can thiệp vị thế đang mở và không được sửa cổng SELL yêu cầu PNL ròng tối thiểu +1,5%.
-- **Nguồn vị thế hiện tại vẫn là sổ thủ công `data/portfolio_state.json`**, không phải API tài khoản riêng tư OKX. Vì vậy bot chỉ tự phát hiện các lần mua sau khi số lượng/giá vốn đã được ghi hoặc đối soát trong sổ. Muốn phát hiện từng fill ngay sau khi mua mà không cập nhật sổ thủ công, cần bổ sung kết nối OKX API key chỉ đọc (không cấp quyền trade/withdraw).
-- Nếu bot dừng, không có giám sát định kỳ. Máy chạy bot phải hoạt động liên tục; lịch kiểm tra chỉ chạy trong Telegram long polling.
-
-Đây là DQN nhỏ tự huấn luyện trên historical OHLCV với reward mô phỏng, không phải hệ thống deep learning đa tầng quy mô lớn. Việc một checkpoint được promote không bảo đảm mô hình có lợi thế thống kê bền vững; cần tiếp tục kiểm tra paper-trading và theo dõi kết quả thực tế trước khi dùng cho quyết định vốn.
+- Vị thế vẫn lấy từ sổ thủ công `data/portfolio_state.json`; chưa có OKX private API để tự phát hiện fill. Người dùng phải cập nhật/đối soát số lượng và giá vốn.
+- Cổng an toàn cứng trong `/recommend` chặn mọi phân bổ mua/DCA mới cho tài sản đang lỗ ròng từ 10% trở lên, kể cả khi chưa có model.
+- DQN chỉ tác động đến phân bổ nghiên cứu tài khoản qua Telegram `/recommend`; không thay thế `/report`, `/brain`, CLI hoặc backtest.
+- Nếu DQN cho phép `ALLOW_SMALL_RESEARCH_ENTRY`, ngân sách nghiên cứu vẫn bị giới hạn tối đa 10% deployment cap và tối đa 10% USDT. Không có lệnh nào được gửi lên sàn.
+- DQN không tự đặt lệnh, không tự DCA, không tự bán, không sửa vị thế đang mở và không thể ghi đè SELL gate yêu cầu PnL ròng tối thiểu +1,5%.
+- Bot phải chạy liên tục mới giám sát mỗi 5 phút. Khi bot dừng, không có monitor nền.
+- DQN chỉ học reward giả lập từ dữ liệu công khai. Promote không chứng minh có lợi thế thống kê; phải tiếp tục walk-forward, paper trading và đo kết quả thực tế.

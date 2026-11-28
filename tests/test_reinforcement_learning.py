@@ -34,15 +34,15 @@ def market_frame(count: int = 600) -> pd.DataFrame:
 def trained_model() -> dict:
     samples = []
     for index in range(120):
-        state = [-1.0, 0.1, -0.2, 0.3, 0.4, -0.1, 0.2, 0.3]
-        next_state = [-0.9, 0.2, -0.1, 0.4, 0.3, 0.0, 0.1, 0.2]
+        state = [-1.0, -0.6, 0.1, -0.2, 0.3, -0.5, 0.4, 0.2, 0.1, -0.1, 0.2, 0.3, 0.4, -0.2, 0.1, 0.5]
+        next_state = [-0.9, -0.5, 0.2, -0.1, 0.4, -0.4, 0.3, 0.1, 0.2, 0.0, 0.3, 0.2, 0.2, -0.1, 0.2, 0.4]
         for action, reward in ((0, 0.0), (1, 0.5), (2, 0.1)):
             samples.append({
                 "state": state,
                 "action": action,
                 "reward": reward,
                 "next_state": next_state,
-                "done": action == 0,
+                "done": False,
             })
     result = json.loads(_rust_engine.train_reinforcement_model_json(json.dumps({
         "experiences": samples,
@@ -53,31 +53,59 @@ def trained_model() -> dict:
     return result["model"]
 
 
-def test_feature_matrix_is_bounded_finite_and_has_eight_features():
+def test_feature_matrix_is_bounded_finite_and_has_sixteen_multi_horizon_features():
     features = rl._feature_matrix(market_frame())
-    assert features.shape == (600, 8)
+    assert features.shape == (600, 16)
     assert np.isfinite(features).all()
     assert np.max(np.abs(features)) <= 10.0
 
 
-def test_historical_loss_episodes_create_three_action_experiences():
+def test_historical_episodes_cover_market_states_and_create_three_action_experiences():
     episodes = rl._make_episodes({"BTC": market_frame()}, fee_rate=0.001)
-    assert len(episodes) >= 20
+    assert len(episodes) >= 100
     experiences = rl._rust_experiences(episodes)
     assert len(experiences) == len(episodes) * 3
     assert {item["action"] for item in experiences} == {0, 1, 2}
-    assert all(len(item["state"]) == 8 for item in experiences)
+    assert all(len(item["state"]) == 16 for item in experiences)
+    assert all(item["done"] is False for item in experiences)
 
 
 def test_validation_gate_rejects_policy_with_negative_holdout_reward():
     passed, reason = rl._promote_validation({
-        "episodes": 30,
+        "episodes": 60,
         "mean_reward_pct": -0.2,
         "p05_reward_pct": -1.0,
         "non_block_action_rate": 0.5,
     })
     assert not passed
     assert reason == "POLICY_DID_NOT_BEAT_BLOCK_NEW_ENTRY_BASELINE"
+
+
+
+def test_challenger_must_outperform_champion_with_positive_confidence_bound():
+    passed, reason = rl._promote_validation({
+        "episodes": 100,
+        "mean_reward_pct": 0.30,
+        "p05_reward_pct": -2.0,
+        "non_block_action_rate": 0.40,
+        "incremental_mean_reward_pct": 0.05,
+        "incremental_reward_ci95_lower_pct": 0.01,
+    })
+    assert passed
+    assert reason == "WALK_FORWARD_AND_CHAMPION_COMPARISON_PASSED"
+
+
+def test_challenger_is_rejected_when_incremental_improvement_is_not_supported():
+    passed, reason = rl._promote_validation({
+        "episodes": 100,
+        "mean_reward_pct": 0.30,
+        "p05_reward_pct": -2.0,
+        "non_block_action_rate": 0.40,
+        "incremental_mean_reward_pct": 0.10,
+        "incremental_reward_ci95_lower_pct": -0.01,
+    })
+    assert not passed
+    assert reason == "CHALLENGER_IMPROVEMENT_NOT_STATISTICALLY_SUPPORTED"
 
 
 def test_active_dqn_has_hard_block_when_existing_position_loss_reaches_ten_percent(tmp_path):

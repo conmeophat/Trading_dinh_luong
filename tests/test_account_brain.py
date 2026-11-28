@@ -96,3 +96,67 @@ def test_account_brain_compares_all_three_assets_and_uses_one_shared_cash_limit(
     assert all(item["raw_quant_action"] == "SELL" for item in result["recommendations"])
     assert all(item["sell_gate"]["sell_allowed_by_pnl_gate"] is False for item in result["recommendations"])
     assert result["history_collection"]["BTC-USDT"]["rows"] == 100
+
+
+
+def test_account_brain_hard_blocks_new_buy_when_position_loss_exceeds_ten_percent(
+    monkeypatch, tmp_path
+):
+    store = PortfolioStore(tmp_path / "portfolio.json")
+    store.set_balances(
+        usdt="500",
+        holdings={
+            "BTC": {"quantity": "1", "average_entry_price_usdt": "120"},
+            "ETH": {"quantity": "0", "average_entry_price_usdt": "0"},
+            "SOL": {"quantity": "0", "average_entry_price_usdt": "0"},
+        },
+    )
+
+    class FakeOKXClient:
+        def __init__(self, base_url):
+            self.base_url = base_url
+
+        def get_history_candles(self, instrument, bar, *, limit=None, closed_only=True):
+            assert bar == "4H"
+            return _sample_candles()
+
+    def fake_single_asset_brain(candles, available_cash, **kwargs):
+        return {
+            "current_price": 100.0,
+            "last_candle_utc": str(candles.iloc[-1]["timestamp"]),
+            "selected_strategy": "GRID_RANGE_MARKET",
+            "overall_gate": "RESEARCH_GRID_ONLY",
+            "quant": {
+                "composite_score": 40.0,
+                "confidence_pct": 80.0,
+                "regime": "range_or_transition",
+                "action": "BUY",
+                "sell_gate": {"status": "SELL_BLOCKED_HOLD_POSITION"},
+            },
+            "darvas": {"status": "INSIDE_DARVAS_BOX", "trigger_price": None},
+            "grid": {
+                "status": "ACTIVE_RESEARCH_GRID",
+                "buy_rungs": [{
+                    "level": 1,
+                    "buy_price": 98.0,
+                    "take_profit_price": 100.0,
+                    "allocation_usdt": 20.0,
+                    "estimated_quantity_before_exchange_rounding": 0.2,
+                    "estimated_net_edge_after_fees_pct": 0.8,
+                }],
+            },
+            "dca": None,
+        }
+
+    monkeypatch.setattr(account_brain, "load_settings", lambda: Settings())
+    monkeypatch.setattr(account_brain, "OKXPublicClient", FakeOKXClient)
+    monkeypatch.setattr(account_brain, "evaluate_portfolio_brain", fake_single_asset_brain)
+
+    result = account_brain.analyze_account_portfolio(store, bar="4H", candle_limit=100)
+    btc = next(item for item in result["recommendations"] if item["instrument"] == "BTC-USDT")
+
+    assert btc["reinforcement_policy"]["status"] == "HARD_BLOCK_DURING_DEEP_LOSS"
+    assert btc["reinforcement_policy"]["action"] == "BLOCK_NEW_ENTRY"
+    assert btc["allocation_usdt"] == 0.0
+    assert btc["dca_budget_usdt"] == 0.0
+    assert btc["status"] == "BLOCKED_BY_REINFORCEMENT_POLICY"

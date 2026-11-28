@@ -406,7 +406,11 @@ def format_probability_forecast(report: dict[str, Any]) -> str:
             f"Engine xác suất: {engine.get('engine', 'N/A')} | "
             f"{engine.get('algorithm', 'N/A')} | v{engine.get('engine_version', 'N/A')}"
         )
-        for horizon, value in item.get("horizons", {}).items():
+        for days in DEFAULT_HORIZONS_DAYS:
+            horizon = f"{days}d"
+            value = item.get("horizons", {}).get(horizon)
+            if not value:
+                continue
             summary = value["ensemble"]
             q = summary["price_quantiles_usdt"]
             lines.append(

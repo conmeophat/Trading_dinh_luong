@@ -448,3 +448,39 @@ def test_account_recommendation_formatter_shows_rust_strategy_and_reference_pric
     assert "89,500.0000" in message
     assert "USDT dự trữ" in message
     assert "không phải lệnh đã đặt" in message
+
+
+
+def test_automatic_reinforcement_monitor_notifies_allowlisted_user(monkeypatch, tmp_path):
+    from quant_okx import telegram_bot
+
+    bot = telegram_bot.TelegramQuantBot(
+        "123456:fake-token",
+        {777},
+        news_store=tmp_path / "news.jsonl",
+    )
+    sent = []
+    monkeypatch.setattr(bot, "send_text", lambda chat_id, text: sent.append((chat_id, text)))
+    monkeypatch.setattr(
+        telegram_bot,
+        "check_positions_and_learn",
+        lambda store: {
+            "trigger_threshold_pct": -10.0,
+            "reset_threshold_pct": -8.0,
+            "positions": [{"asset": "BTC", "status": "PROMOTED", "net_return_pct": -11.2}],
+            "triggered_learning_events": [{
+                "asset": "BTC",
+                "net_return_pct": -11.2,
+                "learning": {"status": "PROMOTED"},
+            }],
+        },
+    )
+    try:
+        bot._maybe_run_reinforcement_learning_monitor()
+    finally:
+        bot.close()
+
+    assert len(sent) == 1
+    assert sent[0][0] == 777
+    assert "BTC" in sent[0][1]
+    assert "PROMOTED" in sent[0][1]

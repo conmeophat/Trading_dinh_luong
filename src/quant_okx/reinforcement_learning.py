@@ -34,7 +34,7 @@ LOSS_RESET_PCT = -8.0
 MIN_EPISODES = 60
 HIDDEN_RUST_EPOCHS = 40
 FEATURE_NAMES = [
-    "position_drawdown_scaled",
+    "simulated_position_return_scaled",
     "return_1_bar_pct",
     "return_3_bar_pct",
     "return_12_bar_pct",
@@ -151,20 +151,26 @@ def _make_episodes(
     horizon = 6
     wait_bars = 3
     for asset, frame in candles_by_asset.items():
-        if len(frame) < 100:
+        if len(frame) < 180:
             continue
         close = pd.to_numeric(frame["close"], errors="coerce").to_numpy(dtype=np.float64)
         low = pd.to_numeric(frame["low"], errors="coerce").to_numpy(dtype=np.float64)
         features = _feature_matrix(frame)
         timestamps = pd.to_datetime(frame["timestamp"], utc=True, errors="coerce")
-        for index in range(48, len(frame) - horizon - 1, 3):
-            state = features[index]
-            # The training set concentrates on historical stress states similar
-            # to the live -10% trigger, while leaving a small band for early warning.
+        for index in range(168, len(frame) - horizon - 1, 3):
+            # Historical examples simulate buying 7 days earlier, so the
+            # first feature matches the live position's net return context.
+            simulated_position_return = close[index] / max(close[index - 168], 1e-12) - 1.0
+            state = features[index].copy()
+            state[0] = float(np.clip(simulated_position_return * 10.0, -10.0, 10.0))
             if state[0] > -0.8:
                 continue
             next_index = min(index + horizon, len(frame) - 1)
-            next_state = features[next_index]
+            next_state = features[next_index].copy()
+            next_position_return = (
+                close[next_index] / max(close[next_index - 168], 1e-12) - 1.0
+            )
+            next_state[0] = float(np.clip(next_position_return * 10.0, -10.0, 10.0))
             entry = float(close[index])
             exit_now = float(close[index + horizon])
             adverse_now = max(0.0, (1.0 - float(np.min(low[index + 1:index + horizon + 1])) / entry) * 100.0)

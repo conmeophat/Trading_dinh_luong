@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
+mod probability;
+
 const ZERO: Decimal = Decimal::ZERO;
 const ONE: Decimal = Decimal::ONE;
 const HUNDRED: Decimal = Decimal::from_parts(100, 0, 0, false, 0);
@@ -2702,6 +2704,7 @@ fn _rust_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(plan_dca_json, m)?)?;
     m.add_function(wrap_pyfunction!(portfolio_brain_json, m)?)?;
     m.add_function(wrap_pyfunction!(allocate_account_json, m)?)?;
+    m.add_function(wrap_pyfunction!(probability::probability_forecast_json, m)?)?;
     m.add_function(wrap_pyfunction!(engine_version, m)?)?;
     Ok(())
 }

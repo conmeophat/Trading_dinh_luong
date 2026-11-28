@@ -148,8 +148,6 @@ struct ForwardPass {
     a2: Vec<f64>,
     z3: Vec<f64>,
     a3: Vec<f64>,
-    value: f64,
-    advantages: Vec<f64>,
     q_values: Vec<f64>,
 }
 
@@ -264,7 +262,7 @@ fn forward(model: &QNetwork, state: &[f64]) -> Result<ForwardPass, String> {
     }).collect();
     let mean_advantage = advantages.iter().sum::<f64>() / ACTION_COUNT as f64;
     let q_values = advantages.iter().map(|advantage| value + advantage - mean_advantage).collect();
-    Ok(ForwardPass { z1, a1, z2, a2, z3, a3, value, advantages, q_values })
+    Ok(ForwardPass { z1, a1, z2, a2, z3, a3, q_values })
 }
 
 fn q_values(model: &QNetwork, state: &[f64]) -> Result<Vec<f64>, String> {
@@ -308,9 +306,8 @@ fn apply_gradient(
     let derivative = td_error.clamp(-1.0, 1.0) * importance_weight;
     let mut advantage_gradient = vec![0.0; ACTION_COUNT];
     for index in 0..ACTION_COUNT {
-        advantage_gradient[index] = derivative * (
-            if index == action { 1.0 } else { 0.0 } - 1.0 / ACTION_COUNT as f64
-        );
+        let one_hot = if index == action { 1.0 } else { 0.0 };
+        advantage_gradient[index] = derivative * (one_hot - 1.0 / ACTION_COUNT as f64);
     }
 
     // Back-propagate through the dueling value and advantage heads.

@@ -637,13 +637,17 @@ mod tests {
         let second_json = serde_json::to_string(&second).unwrap();
         assert_eq!(first_json, second_json);
         assert_eq!(first.engine, "rust");
-        assert_eq!(first.algorithm, "rust_monte_carlo_ensemble_v2");
+        assert_eq!(first.algorithm, "rust_monte_carlo_ohlc_path_ensemble_v3");
     }
 
     #[test]
     fn probability_forecast_applies_entry_and_exit_fees() {
         let mut input = test_input(7);
         input.log_returns = vec![0.0; 400];
+        for feature in &mut input.candle_features {
+            feature[0] = 0.0;
+            feature[1] = 0.0;
+        }
         let output = run_forecast(input).unwrap();
         let one_day = &output.horizons["1d"].ensemble;
         assert!(one_day.expected_net_return_after_entry_and_exit_fees_pct < 0.0);

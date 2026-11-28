@@ -299,6 +299,16 @@ def _publish_model_to_github(document: dict[str, Any]) -> str:
         return "GITHUB_PUBLISH_NETWORK_ERROR"
 
 
+def repository_model_path() -> Path:
+    """Resolve the checkpoint committed by the bot into the current checkout."""
+    return Path(__file__).resolve().parents[2] / "models" / "reinforcement" / "active.json"
+
+
+def has_active_model(local_path: str | Path) -> bool:
+    selected = Path(local_path)
+    return selected.exists() or repository_model_path().exists()
+
+
 def _load_active_model(path: Path) -> dict[str, Any] | None:
     if not path.exists():
         return None
@@ -376,6 +386,8 @@ def _train_and_promote(
             "data_errors": data_errors,
         }
     existing_model = _load_active_model(model_path)
+    if existing_model is None:
+        existing_model = _load_active_model(repository_model_path())
     train_payload = {
         "experiences": training_samples,
         "epochs": HIDDEN_RUST_EPOCHS,
@@ -444,6 +456,8 @@ def infer_active_policy(
 ) -> dict[str, Any]:
     """Use a promoted DQN checkpoint as a research-only new-entry gate."""
     selected_path = Path(model_path)
+    if not selected_path.exists():
+        selected_path = repository_model_path()
     if not selected_path.exists():
         return {"status": "NOT_TRAINED", "action": "NO_LEARNED_GATE"}
     active_model = _load_active_model(selected_path)

@@ -96,8 +96,10 @@ def test_historical_episodes_cover_market_states_and_create_three_action_experie
     assert len(experiences) == len(episodes) * 3
     assert {item["action"] for item in experiences} == {0, 1, 2}
     assert all(len(item["state"]) == 16 for item in experiences)
-    assert any(item["done"] is True for item in experiences)
-    assert sum(item["done"] is True for item in experiences) < len(experiences) * 0.05
+    assert all(
+        item["done"] is (item["action"] == 0 or episodes[index // 3]["done"])
+        for index, item in enumerate(experiences)
+    )
 
 
 def test_validation_gate_rejects_policy_with_negative_holdout_reward():

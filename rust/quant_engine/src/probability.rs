@@ -295,7 +295,7 @@ fn summarize(paths: &[PathMetrics], current_price: f64, fee_rate: f64) -> Distri
         probability_gross_adverse_5pct_before_net_target_1_5pct: adverse_first as f64 / total as f64,
         probability_both_barriers_touched_same_bar: both_same_bar as f64 / total as f64,
         probability_no_barrier_touch: no_touch as f64 / total as f64,
-        barrier_method: "sampled_OHLC_high_low; net_target_+1.5pct_vs_gross_adverse_-5pct; same_bar_double_touch_is_ambiguous",
+        barrier_method: "research_only_not_a_stop_loss_instruction; sampled_OHLC_high_low; net_target_+1.5pct_vs_gross_adverse_-5pct; same_bar_double_touch_is_ambiguous",
     };
 
     DistributionSummary {

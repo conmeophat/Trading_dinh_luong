@@ -858,6 +858,17 @@ python -m pytest -q
 ```
 
 
+### KiT-inspired: tách hướng giá khỏi độ lớn và độ bất định
+
+Tham khảo nghiên cứu trong [Luciferbobo/KiT](https://github.com/Luciferbobo/KiT), engine bổ sung hai thống kê trên **phân phối lợi suất cuối kỳ của các kịch bản Monte Carlo**:
+
+- `expected_absolute_log_return_pct`: trung bình trị tuyệt đối của log-return cuối kỳ. Chỉ số đo độ lớn dịch chuyển; các kịch bản tăng và giảm không triệt tiêu nhau.
+- `terminal_log_return_dispersion_pct`: độ lệch chuẩn mẫu của log-return cuối kỳ giữa các kịch bản. Chỉ số đo độ phân tán/không chắc chắn giữa các kịch bản, **không phải** volatility bên trong đường đi từng nến.
+
+Hai chỉ số được báo cáo riêng với `expected_return_pct` (hướng/kỳ vọng lợi suất), các quantile và Expected Shortfall. Chúng chỉ bổ sung thông tin nghiên cứu, **chưa thay đổi điểm BUY/SELL, phân bổ vốn hoặc cổng rủi ro** vì vẫn cần hiệu chuẩn walk-forward theo từng tài sản và horizon.
+
+Giới hạn: engine Monte Carlo hiện lấy mẫu lợi suất tích lũy cuối kỳ, chưa sinh chuỗi OHLCV đầy đủ cho từng đường đi. Vì vậy chưa thể tuyên bố xác suất chạm take-profit trước stop-loss, maximum drawdown theo đường đi hay volatility nội tại của từng path. Không được diễn giải dispersion thành xác suất thật hoặc dùng riêng nó để tăng vị thế.
+
 ### Kiểm định dự báo sau khi hết hạn — Brier score
 
 Mỗi lần chạy engine, các xác suất BTC/ETH/SOL theo từng horizon được lưu vào `data/forecast_predictions.jsonl` với giá tham chiếu, thời điểm phát hành, thời điểm mục tiêu, nguồn mô hình và ID duy nhất. Khi horizon đã kết thúc, có thể chạy:

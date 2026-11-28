@@ -2,47 +2,68 @@
 
 Hệ thống nghiên cứu định lượng OKX Spot cho BTC-USDT, ETH-USDT và SOL-USDT. **Bộ não tính toán giao dịch được biên dịch thành native Rust extension**; Python đảm nhiệm kết nối dữ liệu OKX, cấu hình và báo cáo.
 
+## Phiên bản và trạng thái hiện tại
+
+| Hạng mục | Hiện trạng |
+|---|---|
+| Phiên bản package | Python `0.9.0` / Rust `0.7.0` |
+| Môi trường | Python `>=3.11`, Rust `>=1.85` |
+| Thị trường | OKX Spot: `BTC-USDT`, `ETH-USDT`, `SOL-USDT` |
+| Khung phân tích chính | `1H`, `4H`, `1D`; xác nhận ngắn hạn `30S`, `5M`, `15M` |
+| Động cơ | Native Rust qua PyO3; Python phụ trách dữ liệu, cấu hình, điều phối và giao diện Telegram/CLI |
+| Quản lý tài khoản | Sổ vị thế cục bộ `data/portfolio_state.json`; hiện nhập/đối soát thủ công |
+| Học tăng cường | DQN tự kiểm tra vị thế lỗ ròng từ 10%; chỉ được dùng để lọc phân bổ mua mới ở `/recommend` |
+| Thực thi lệnh | Chưa gửi lệnh mua/bán thật lên OKX; các kế hoạch và phân bổ chỉ là nghiên cứu/tham khảo |
+
+### Các nhóm chức năng
+
+- **Quant Core:** chỉ báo, trạng thái thị trường, tín hiệu, sizing, PnL sau phí và backtest.
+- **DCA / Hybrid Brain:** lập kế hoạch nhiều tầng và đề xuất phân bổ; không tự đặt lệnh.
+- **Probability Forecast:** mô phỏng kịch bản Monte Carlo, đối chiếu prediction markets và chấm điểm dự báo sau hạn.
+- **AI News Intelligence:** nhận đánh giá BTC/ETH/SOL do AI web tạo và người dùng nhập vào; không tự quét Internet 24/7.
+- **Telegram:** báo cáo, tin tức, forecast, danh mục, khuyến nghị tài khoản và trạng thái học tăng cường.
+- **Reinforcement Learning:** lấy OHLCV công khai để tự tạo dữ liệu mô phỏng; chỉ thay checkpoint khi vượt các cổng kiểm định.
+
+> **Lưu ý quan trọng:** Đây là hệ thống nghiên cứu và hỗ trợ quyết định, không phải bot giao dịch tự động. Không có đồng bộ tài khoản OKX riêng tư hoặc xác nhận lệnh khớp thực tế. Các ngưỡng lợi nhuận/điểm số không bảo đảm kết quả tương lai.
+
 ## Kiến trúc
 
-\`\`\`
-OKX REST API
-    |
-    v
-Python data adapter (pandas / httpx)
-    |
-    | OHLCV JSON
-    v
-PyO3 native boundary
-    |
-    v
-RUST QUANT ENGINE
-  - EMA20 / EMA50
-  - RSI14 / ATR14
-  - Strategy BUY / SELL / HOLD
-  - ATR-based position sizing
-  - Fee-aware Decimal PnL
-  - Minimum net-profit sell gate
-  - Profit-only backtesting
-  - Daily target and drawdown statistics
-    |
-    | JSON result
-    v
-Python reports / Halving research / Telegram / future NiceGUI
-\`\`\`
+```
+OKX public REST API
+       |  OHLCV / ticker
+       v
+PYTHON DATA + ORCHESTRATION
+  - OKX client, settings, .env
+  - Portfolio ledger / account brain
+  - News, AI forecasts, prediction markets
+  - CLI, Telegram polling, monitoring
+       |
+       | JSON qua PyO3
+       v
+NATIVE RUST QUANT ENGINE
+  - Indicators / BUY-SELL-HOLD / position sizing
+  - Decimal PnL / fee-aware exit guard / backtest
+  - DCA and multi-factor calculations
+  - Probability simulation engine
+  - DQN training and policy inference
+       |
+       | kết quả đã cấu trúc
+       v
+PYTHON REPORTS / TELEGRAM / CLI
+```
 
 ### Phân chia trách nhiệm
 
 | Thành phần | Ngôn ngữ | Vai trò |
 |---|---|---|
-| OKX REST data adapter | Python | Lấy nến Spot đã đóng |
-| Halving calendar / event study | Python | Phân tích chu kỳ và báo cáo lịch sử |
-| Descriptive research factors | Python | Thống kê phục vụ nghiên cứu |
-| EMA / RSI / ATR | Rust | Chỉ báo phục vụ chiến lược |
-| BUY / SELL / HOLD | Rust | Bộ quy tắc tín hiệu |
-| Position sizing | Rust | Tính khối lượng theo ATR / vốn |
-| PnL / phí / exit gate | Rust | Tính Decimal và kiểm tra bán |
-| Backtesting / daily metrics | Rust | Mô phỏng, drawdown, target hit rate |
-| UI / Telegram | Python (lớp giao diện) | Trình bày báo cáo, không quyết định giao dịch |
+| OKX public market data | Python | Lấy OHLCV/ticker công khai; không cần API key tài khoản |
+| Indicators / strategy / backtest | Rust | Tính toán chỉ báo, tín hiệu, sizing, PnL và mô phỏng |
+| Probability / reinforcement core | Rust | Mô phỏng xác suất và huấn luyện/suy luận DQN |
+| News / AI forecast / prediction markets | Python | Chuẩn hóa dữ liệu nghiên cứu, nhập dự báo và theo dõi kết quả |
+| Portfolio / account brain | Python + Rust | Đọc sổ vị thế cục bộ và tính đề xuất phân bổ |
+| Telegram / CLI | Python | Nhận lệnh, điều phối, trình bày kết quả và giám sát định kỳ |
+
+> Python không âm thầm thay thế Rust bằng một engine tính toán dự phòng nếu native extension chưa được cài đặt. Hãy cài dự án qua Maturin theo hướng dẫn bên dưới.
 
 ## Quy tắc lợi nhuận và thoát vị thế
 
@@ -59,23 +80,44 @@ Python reports / Halving research / Telegram / future NiceGUI
 
 ## Cấu trúc mã nguồn
 
-\`\`\`
-rust/
-  quant_engine/
-    Cargo.toml
-    src/lib.rs              # Native Rust core + PyO3 bindings
+```
+rust/quant_engine/
+  Cargo.toml
+  src/
+    lib.rs                  # Native quant core và PyO3 bindings
+    probability.rs          # Probability / scenario engine
+    reinforcement.rs        # Native DQN training và inference
+
 src/quant_okx/
-  _rust_engine             # Native extension được maturin biên dịch khi cài đặt
-  backtest.py              # Python adapter, gọi Rust
-  indicators.py            # Python adapter, chỉ báo do Rust tính
-  strategy.py              # Python adapter, tín hiệu do Rust tính
-  okx_client.py            # OKX public market-data client
-  halving_cycle.py         # BTC halving cycle context
-  quant_factors.py         # Descriptive research factors
-  event_study.py           # Historical halving event study
-  cli.py                   # Command line / report orchestration
-tests/
-\`\`\`
+  __init__.py               # Phiên bản package
+  config.py                 # Cấu hình và tự nạp .env
+  okx_client.py             # OKX public REST market data
+  indicators.py             # Adapter chỉ báo Rust
+  strategy.py               # Adapter tín hiệu Rust
+  backtest.py               # Adapter backtest Rust
+  multi_timeframe.py        # Nến xác nhận đa khung
+  quant_factors.py          # Nhóm yếu tố định lượng
+  dca.py                    # Kế hoạch DCA nhiều tầng
+  portfolio_brain.py        # Hybrid Grid / Darvas / DCA / Quant
+  portfolio_store.py        # Sổ tài khoản cục bộ
+  account_brain.py          # Đề xuất phân bổ tài khoản
+  probability_engine.py     # Điều phối mô phỏng xác suất
+  reinforcement_learning.py # Tạo episode, kiểm định và quản lý DQN
+  news_intelligence.py      # Điểm tin tức AI BTC / ETH / SOL
+  ai_forecasts.py           # Nhập và tổng hợp dự báo từ nhiều AI
+  forecast_tracking.py      # Theo dõi dự báo và Brier score
+  prediction_markets.py     # Adapter prediction markets công khai
+  halving_cycle.py          # Bối cảnh chu kỳ Bitcoin halving
+  event_study.py            # Nghiên cứu sự kiện halving
+  telegram_bot.py           # Telegram bot và monitor
+  cli.py                    # Giao diện dòng lệnh
+
+tests/                      # Python integration / regression tests
+models/reinforcement/      # README và vị trí checkpoint được promote
+data/                       # Dữ liệu cá nhân cục bộ; không commit lên Git
+```
+
+Native extension `quant_okx._rust_engine` được Maturin biên dịch trong quá trình cài đặt; không chỉnh sửa hoặc tạo thủ công tệp binary này.
 
 ## Cài đặt trên Windows PowerShell
 
@@ -152,6 +194,17 @@ python -m quant_okx.cli --bar 4H --limit 300 --btc-daily-csv .\data\BTC-USDT-1D.
 Halving calendar và event study là lớp nghiên cứu Python; nó chưa được dùng làm tín hiệu mua/bán hay thay đổi khối lượng lệnh trong Rust Core.
 
 ## Cấu hình
+
+Tệp `.env.example` chứa mẫu biến môi trường. Tạo `.env` cục bộ một lần:
+
+```powershell
+Copy-Item .env.example .env
+notepad .env
+```
+
+Điền các giá trị phù hợp, đặc biệt là `TELEGRAM_BOT_TOKEN` và `TELEGRAM_ALLOWED_USER_IDS` nếu dùng Telegram. Package tự nạp `.env` bằng `python-dotenv` khi khởi động. Không commit `.env`, token Telegram, GitHub token hoặc dữ liệu danh mục riêng tư lên repository.
+
+Nếu chạy trên máy chủ, đặt các giá trị tương ứng trong phần Secrets/Variables của nền tảng triển khai thay vì tạo tệp `.env` trên GitHub.
 
 - \`OKX_BASE_URL\`: mặc định \`https://www.okx.com\`.
 - \`OKX_INSTRUMENTS\`: \`BTC-USDT,ETH-USDT,SOL-USDT\`.

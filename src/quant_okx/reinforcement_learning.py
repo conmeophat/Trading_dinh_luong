@@ -466,6 +466,7 @@ def check_positions_and_learn(
     positions_state = state.setdefault("positions", {})
     reports: list[dict[str, Any]] = []
     triggered: list[dict[str, Any]] = []
+    shared_learning_result: dict[str, Any] | None = None
 
     portfolio = ledger.get_state()
     for asset in ASSETS:
@@ -546,9 +547,13 @@ def check_positions_and_learn(
             previous["last_status"] = "TRAINING"
             positions_state[asset] = previous
             _atomic_json(state_path, state)
-            learning = _train_and_promote(
-                market, model_path=model_path, fee_rate=settings.fee_rate
-            )
+            if shared_learning_result is None:
+                shared_learning_result = _train_and_promote(
+                    market, model_path=model_path, fee_rate=settings.fee_rate
+                )
+            learning = dict(shared_learning_result)
+            if len(triggered) > 0:
+                learning["shared_training_cycle"] = True
             previous["last_status"] = learning["status"]
             previous["promoted"] = learning["status"] == "PROMOTED"
             previous["last_training_at"] = _utc_now()

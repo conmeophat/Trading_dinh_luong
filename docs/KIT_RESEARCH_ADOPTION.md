@@ -112,6 +112,6 @@ Bộ first-touch nghiên cứu so sánh:
 - ngưỡng bất lợi -5% gross so với giá đầu vào.
 Tần suất chạm hai ngưỡng được phân loại theo đường OHLC từng nến. Khi cả high và low trong cùng một nến chạm hai phía, engine ghi nhận tình trạng mơ hồ; không suy diễn thứ tự trong nến.
 
-Nếu high và low mô phỏng của cùng một nến cùng chạm hai ngưỡng, kết quả được đưa vào nhóm `ambiguous`, không tự phỏng đoán thứ tự. Đây chỉ là first-touch theo OHLC nến mô phỏng; không phải xác suất khớp lệnh hoặc đường đi tick thực tế.
+Nếu high và low mô phỏng của cùng một nến cùng chạm hai ngưỡng, kết quả được đưa vào nhóm `ambiguous`, không tự phỏng đoán thứ tự. Ngưỡng -5% chỉ là mốc bất lợi để phân loại kịch bản nghiên cứu, **không phải lệnh stop-loss** và không thay đổi chính sách không bán lỗ/cổng SELL của engine. Đây chỉ là first-touch theo OHLC nến mô phỏng; không phải xác suất khớp lệnh hoặc đường đi tick thực tế.
 
 Không có thay đổi nào để DQN tự cập nhật trọng số hoặc tự tăng phân bổ theo các số liệu path mới. Cần hiệu chuẩn, benchmark và paper trading riêng trước khi cho phép số liệu mới ảnh hưởng đến risk budget.

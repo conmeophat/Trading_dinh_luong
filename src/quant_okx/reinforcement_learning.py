@@ -345,8 +345,26 @@ def _train_and_promote(
 
     split = int(len(episodes) * 0.80)
     split = min(max(split, MIN_EPISODES // 2), len(episodes) - 10)
-    training_episodes = episodes[:split]
-    validation_episodes = episodes[split:]
+    validation_start = pd.Timestamp(episodes[split]["timestamp"])
+    # Remove a six-hour embargo between train and validation so no training
+    # reward horizon can overlap the first validation decision.
+    training_cutoff = validation_start - pd.Timedelta(hours=6)
+    training_episodes = [
+        episode for episode in episodes
+        if pd.Timestamp(episode["timestamp"]) < training_cutoff
+    ]
+    validation_episodes = [
+        episode for episode in episodes
+        if pd.Timestamp(episode["timestamp"]) >= validation_start
+    ]
+    if len(training_episodes) < MIN_EPISODES // 2 or len(validation_episodes) < 10:
+        return {
+            "status": "NOT_PROMOTED_INSUFFICIENT_WALK_FORWARD_DATA",
+            "episodes": len(episodes),
+            "training_episodes": len(training_episodes),
+            "validation_episodes": len(validation_episodes),
+            "data_errors": data_errors,
+        }
     training_samples = _rust_experiences(training_episodes)
     existing_model = _load_active_model(model_path)
     train_payload = {
@@ -370,6 +388,7 @@ def _train_and_promote(
         "validation": validation,
         "validation_policy": {
             "holdout_fraction": 0.20,
+            "embargo_hours_between_train_and_validation": 6,
             "minimum_mean_reward_pct": 0.05,
             "minimum_p05_reward_pct": -4.0,
             "minimum_non_block_action_rate": 0.05,

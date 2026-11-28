@@ -641,6 +641,11 @@ def check_positions_and_learn(
 
     state["last_checked_at"] = _utc_now()
     _atomic_json(state_path, state)
+    active_document = _load_active_model(model_path)
+    active_model_source = "local"
+    if active_document is None:
+        active_document = _load_active_model(repository_model_path())
+        active_model_source = "github_checkout"
     return {
         "checked_at_utc": state["last_checked_at"],
         "trigger_threshold_pct": LOSS_TRIGGER_PCT,
@@ -648,6 +653,10 @@ def check_positions_and_learn(
         "positions": reports,
         "triggered_learning_events": triggered,
         "local_model_path": str(model_path),
+        "active_model_generation": (
+            active_document.get("generation") if active_document else None
+        ),
+        "active_model_source": active_model_source if active_document else "none",
         "monitor_data_source": "manual_portfolio_ledger_plus_public_OKX_ticker",
         "warning": (
             "Sổ vị thế là dữ liệu người dùng đã nhập/đối soát; chưa có private OKX account sync. "
@@ -661,6 +670,8 @@ def format_learning_status(report: dict[str, Any]) -> str:
         "🧠 REINFORCEMENT LEARNING — GIÁM SÁT VỊ THẾ",
         f"Ngưỡng kích hoạt: PNL ròng <= {report.get('trigger_threshold_pct', LOSS_TRIGGER_PCT):.1f}%",
         f"Ngưỡng đặt lại: PNL ròng > {report.get('reset_threshold_pct', LOSS_RESET_PCT):.1f}%",
+        f"DQN đang hoạt động: generation {report.get('active_model_generation', 'chưa có')} "
+        f"| nguồn {report.get('active_model_source', 'none')}",
         "",
     ]
     positions = report.get("positions", [])

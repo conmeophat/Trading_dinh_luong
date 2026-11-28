@@ -26,20 +26,6 @@ Hệ thống nghiên cứu định lượng OKX Spot cho BTC-USDT, ETH-USDT và 
 
 > **Lưu ý quan trọng:** Đây là hệ thống nghiên cứu và hỗ trợ quyết định, không phải bot giao dịch tự động. Không có đồng bộ tài khoản OKX riêng tư hoặc xác nhận lệnh khớp thực tế. Các ngưỡng lợi nhuận/điểm số không bảo đảm kết quả tương lai.
 
-## Trạng thái dự án
-
-| Hạng mục | Trạng thái hiện tại |
-|---|---|
-| Python package | `0.9.0` |
-| Native Rust engine | `0.7.0` |
-| Thị trường | OKX Spot — BTC-USDT, ETH-USDT, SOL-USDT |
-| Khung nến chính | 1H, 4H, 1D |
-| Xử lý dữ liệu | OKX public REST API; nến đã đóng; phân trang lịch sử |
-| Giao diện | CLI và Telegram Bot (long polling) |
-| Trạng thái giao dịch | Research / backtest / lập kế hoạch; **chưa đặt lệnh thật** |
-
-Dự án chia rõ phần tính toán định lượng và phần giao tiếp. Rust là lõi tính chỉ báo, chiến lược, quản trị SELL, backtest, mô phỏng xác suất và DQN; Python lấy dữ liệu, quản lý cấu hình/sổ danh mục cục bộ, điều phối và trình bày báo cáo.
-
 ## Kiến trúc
 
 ```text
@@ -377,7 +363,7 @@ Bot dùng Telegram Bot API ở chế độ long polling và chỉ sử dụng th
 | `/report` | Báo cáo Quant BTC/ETH/SOL từ nến Spot OKX |
 | `/brain BTC CASH [AVG_ENTRY QTY DCA_BUDGET]` | Phân tích Grid / Darvas / DCA / Quant cho một tài sản |
 | `/dca ASSET AVG_ENTRY QTY BUDGET` | Lập kế hoạch DCA nhiều tầng |
-| `/forecast [ASSET|ALL] [SIMULATIONS]` | Chạy forecast xác suất; ví dụ `/forecast ALL 6000` |
+| `/forecast [ASSET_OR_ALL] [SIMULATIONS]` | Chạy forecast xác suất; ví dụ `/forecast ALL 6000` |
 | `/ai-prompts` | Tạo prompt riêng cho ChatGPT, DeepSeek và Gemini |
 | `/ai-forecast` | Xem dự báo AI đã nhập và mức độ bất đồng |
 | `/ai-import` | Hướng dẫn gửi JSON dự báo AI vào bot |

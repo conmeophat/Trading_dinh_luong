@@ -912,7 +912,7 @@ class TelegramQuantBot:
             "/recommend — Engine Rust phân bổ vốn cho BTC/ETH/SOL.\n"
             "/cancel — Hủy quy trình nhập liệu đang thực hiện.\n"
             "/news — Tạo prompt nghiên cứu tin tức để dán vào ChatGPT web.\n"
-            "/forecast [BTC|ETH|SOL|ALL] [SIMULATIONS] — Mô phỏng xác suất và dải giá 1/7/30/90 ngày.\n"
+            "/forecast [BTC|ETH|SOL|ALL] [SIMULATIONS] — Mô phỏng 1/7/30/90 ngày; xác nhận thêm 30S/5M/15M.\n"
             "/ai-prompts — Tạo ba prompt riêng cho ChatGPT, DeepSeek và Gemini.\n"
             "/ai-forecast — Xem dự báo AI đã nhập và mức bất đồng.\n"
             "/forecast-score — Chấm dự báo đã đến hạn bằng giá thực tế và Brier score.\n"

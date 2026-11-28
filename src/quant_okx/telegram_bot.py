@@ -257,6 +257,13 @@ def format_account_recommendations(report: dict[str, Any]) -> str:
             f"  Regime: {item.get('regime', 'N/A')} | Quant: {_format_number(item.get('quant_score'), 1)}/100"
             f" | Confidence: {_format_number(item.get('confidence_pct'), 0, '%')}",
         ])
+        rl_policy = item.get("reinforcement_policy", {})
+        if rl_policy.get("status") not in {None, "NOT_TRAINED"}:
+            lines.append(
+                f"  DQN: {rl_policy.get('action', 'N/A')} | "
+                f"model generation {rl_policy.get('model_generation', 'N/A')} | "
+                f"{rl_policy.get('status')}"
+            )
         if gate.get("status") not in {None, "NO_OPEN_POSITION"}:
             lines.append(
                 f"  SELL gate: {_format_number(gate.get('net_return_after_estimated_entry_and_exit_fees_pct'), 3, '%')} "

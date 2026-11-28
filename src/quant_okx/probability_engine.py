@@ -311,8 +311,8 @@ def forecast_from_candles(
         "status": scalp_status,
         "role": "research_screen_only_not_an_order_or_calibrated_probability",
         "warning": (
-            "P(net return >=1.5%) là tần suất mô phỏng cuối kỳ sau phí giả định, "
-            "chưa hiệu chuẩn ngoài mẫu và không dự đoán đường giá chạm TP trước khi giảm."
+            "P(net return >=1.5%) trong scalp_gate là tần suất mô phỏng giá cuối kỳ sau phí; "
+            "chưa hiệu chuẩn ngoài mẫu. Chỉ số first-touch nằm riêng trong path_risk và cũng chỉ là OHLC mô phỏng."
         ),
     }
 
@@ -321,7 +321,7 @@ def forecast_from_candles(
     forecast_as_of = (last_candle_open + bar_duration).isoformat()
 
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "instrument": pair,
         "bar": timeframe,
         "as_of": forecast_as_of,

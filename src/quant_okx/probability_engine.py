@@ -459,6 +459,12 @@ def format_probability_forecast(report: dict[str, Any]) -> str:
                 f" / {q['p50']:,.4f} / {q['p90']:,.4f} USDT"
             )
             lines.append(
+                f"    Độ lớn dịch chuyển kỳ vọng E[|log return|]: "
+                f"{summary['expected_absolute_log_return_pct']:.2f}%"
+                f" | Độ phân tán lợi suất cuối kỳ: "
+                f"{summary['terminal_log_return_dispersion_pct']:.2f}%"
+            )
+            lines.append(
                 f"    ES 5% PNL ròng: {summary['expected_shortfall_5pct_net_return_pct']:.2f}%"
                 f" | Tệ nhất mô phỏng: {summary['worst_simulated_net_return_pct']:.2f}%"
             )

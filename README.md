@@ -888,7 +888,7 @@ Tham khảo nghiên cứu trong [Luciferbobo/KiT](https://github.com/Luciferbobo
 
 Hai chỉ số được báo cáo riêng với `expected_return_pct` (hướng/kỳ vọng lợi suất), các quantile và Expected Shortfall. Chúng chỉ bổ sung thông tin nghiên cứu, **chưa thay đổi điểm BUY/SELL, phân bổ vốn hoặc cổng rủi ro** vì vẫn cần hiệu chuẩn walk-forward theo từng tài sản và horizon.
 
-Giới hạn: engine Monte Carlo hiện lấy mẫu lợi suất tích lũy cuối kỳ, chưa sinh chuỗi OHLCV đầy đủ cho từng đường đi. Vì vậy chưa thể tuyên bố xác suất chạm take-profit trước stop-loss, maximum drawdown theo đường đi hay volatility nội tại của từng path. Không được diễn giải dispersion thành xác suất thật hoặc dùng riêng nó để tăng vị thế.
+Giới hạn: `expected_absolute_log_return_pct` và `terminal_log_return_dispersion_pct` vẫn đo phân phối lợi suất cuối kỳ. Probability engine v3 đã bổ sung OHLC paths mô phỏng và các chỉ số path-wise ở mục ngay phía trên; tuy nhiên đó là mô phỏng dựa trên lịch sử, chưa hiệu chuẩn ngoài mẫu, chưa mô phỏng tick/order book/khớp lệnh. Không được diễn giải các tần suất mô phỏng thành xác suất thắng đã chứng minh hoặc dùng riêng chúng để tăng vị thế.
 
 ### Kiểm định dự báo sau khi hết hạn — Brier score
 
@@ -978,7 +978,7 @@ Báo cáo forecast có thêm `scalp_gate`, tách biệt với xác suất giá t
 - Nếu Rust báo regime `bear_trend`, `high_volatility`, risk gate bị chặn, hoặc Rust không đọc được regime/risk gate, scalp screen trả trạng thái BLOCKED.
 - Sideway có thể được gắn nhãn `SIDEWAYS_GRID_SCALP_RESEARCH_CANDIDATE`; nhãn này chỉ là ứng viên nghiên cứu Grid/scalp, không phải lệnh mua.
 
-Giới hạn quan trọng: xác suất này là xác suất giá cuối horizon sau phí, **không phải** xác suất giá chạm take-profit +1,5% trước khi chạm stop-loss trong ngày. Nó không mô phỏng đầy đủ đường đi trong ngày, order book, spread, slippage, tick/lot rounding hay thời gian khớp. Tần suất mô phỏng chưa được hiệu chuẩn ngoài mẫu; ngưỡng 70% là bộ lọc thử nghiệm, không phải ngưỡng đã chứng minh sinh lời.
+Giới hạn quan trọng: xác suất trong `scalp_gate` vẫn là xác suất giá cuối horizon sau phí, **không phải** xác suất chạm take-profit trước ngưỡng bất lợi. Một chỉ số first-touch riêng đã có trong `path_risk` của probability engine v3; chỉ số đó dùng high/low OHLC tổng hợp từ mẫu lịch sử, không mô phỏng tick thật, spread, order book, slippage, tick/lot rounding hay thời gian khớp. Tần suất mô phỏng chưa được hiệu chuẩn ngoài mẫu; ngưỡng 70% là bộ lọc thử nghiệm, không phải ngưỡng đã chứng minh sinh lời.
 
 ### 7. Phạm vi mục tiêu tuần
 

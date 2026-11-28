@@ -366,6 +366,15 @@ def _train_and_promote(
             "data_errors": data_errors,
         }
     training_samples = _rust_experiences(training_episodes)
+    if len(training_samples) < 100:
+        return {
+            "status": "NOT_PROMOTED_INSUFFICIENT_TRAINING_SAMPLES",
+            "episodes": len(episodes),
+            "training_episodes": len(training_episodes),
+            "validation_episodes": len(validation_episodes),
+            "training_experiences": len(training_samples),
+            "data_errors": data_errors,
+        }
     existing_model = _load_active_model(model_path)
     train_payload = {
         "experiences": training_samples,

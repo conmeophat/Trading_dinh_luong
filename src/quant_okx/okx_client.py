@@ -203,5 +203,97 @@ class OKXPublicClient:
             limit is None and not exhausted and len(collected) >= target
         )
         frame.attrs["history_mode"] = "full_to_oldest_available" if limit is None else "capped_limit"
+
         frame.attrs["history_rows"] = len(frame)
         return frame
+
+    @staticmethod
+    def aggregate_1s_to_30s(one_second: pd.DataFrame) -> pd.DataFrame:
+        """Build strict, fully populated 30-second candles from confirmed 1s bars."""
+        columns = [
+            "timestamp", "open", "high", "low", "close",
+            "volume", "volume_currency", "volume_quote", "confirm",
+        ]
+        if one_second.empty:
+            return pd.DataFrame(columns=columns)
+
+        frame = one_second.copy()
+        frame["timestamp"] = pd.to_datetime(frame["timestamp"], utc=True, errors="coerce")
+        frame = frame.dropna(subset=["timestamp", "open", "high", "low", "close"])
+        frame = frame.sort_values("timestamp").drop_duplicates("timestamp")
+        frame = frame[frame["timestamp"].dt.second.notna()]
+        if frame.empty:
+            return pd.DataFrame(columns=columns)
+
+        frame["bucket"] = frame["timestamp"].dt.floor("30s")
+        grouped = frame.groupby("bucket", sort=True)
+        result = grouped.agg(
+            open=("open", "first"),
+            high=("high", "max"),
+            low=("low", "min"),
+            close=("close", "last"),
+            volume=("volume", "sum"),
+            volume_currency=("volume_currency", "sum"),
+            volume_quote=("volume_quote", "sum"),
+            source_count=("timestamp", "count"),
+            first_source_time=("timestamp", "min"),
+            last_source_time=("timestamp", "max"),
+        )
+        # Require the complete 30 one-second slots. Do not turn a partial
+        # trailing bucket or a data gap into a finished 30-second candle.
+        complete = (
+            (result["source_count"] == 30)
+            & ((result["last_source_time"] - result["first_source_time"]).dt.total_seconds() >= 29)
+        )
+        result = result.loc[complete].copy()
+        if result.empty:
+            return pd.DataFrame(columns=columns)
+        result = result.reset_index().rename(columns={"bucket": "timestamp"})
+        result["confirm"] = "1"
+        return result[columns].reset_index(drop=True)
+
+    def get_supporting_candles(
+        self,
+        instrument: str,
+        timeframe: str,
+        *,
+        limit: int = 300,
+        one_second_source_limit: int = 9_000,
+    ) -> pd.DataFrame:
+        """Load one of the intraday confirmation frames: 30S, 5M or 15M.
+
+        OKX does not expose a native 30-second bar. It is aggregated from
+        confirmed 1-second history bars, so this frame only has a short
+        lookback and is subject to OKX's 1-second history retention.
+        """
+        selected = timeframe.upper()
+        if selected == "30S":
+            if not 1_000 <= one_second_source_limit <= 20_000:
+                raise ValueError("one_second_source_limit phải từ 1.000 đến 20.000.")
+            source = self.get_history_candles(
+                instrument, "1s", limit=one_second_source_limit, closed_only=True,
+                max_bars=max(100_000, one_second_source_limit),
+            )
+            frame = self.aggregate_1s_to_30s(source)
+            frame.attrs["history_mode"] = "recent_1s_resampled_30s"
+            frame.attrs["source_bar"] = "1s"
+            frame.attrs["source_rows"] = len(source)
+            frame.attrs["source_oldest_utc"] = (
+                str(source.iloc[0]["timestamp"]) if not source.empty else None
+            )
+            frame.attrs["source_newest_utc"] = (
+                str(source.iloc[-1]["timestamp"]) if not source.empty else None
+            )
+            frame.attrs["history_complete"] = False
+            frame.attrs["history_safety_cap_reached"] = False
+            frame.attrs["history_rows"] = len(frame)
+            return frame.tail(limit).reset_index(drop=True)
+
+        native_bars = {"5M": "5m", "15M": "15m"}
+        if selected not in native_bars:
+            raise ValueError("Khung hỗ trợ chỉ nhận 30S, 5M hoặc 15M.")
+        if not 60 <= limit <= 1_000:
+            raise ValueError("limit khung hỗ trợ phải từ 60 đến 1.000 nến.")
+        return self.get_history_candles(
+            instrument, native_bars[selected], limit=limit, closed_only=True
+        )

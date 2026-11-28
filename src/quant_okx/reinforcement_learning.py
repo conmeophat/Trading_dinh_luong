@@ -33,14 +33,22 @@ LOSS_RESET_PCT = -8.0
 MIN_EPISODES = 300
 HIDDEN_RUST_EPOCHS = 40
 FEATURE_NAMES = [
-    "market_drawdown_from_recent_peak_scaled",
-    "return_1_bar_pct",
-    "return_3_bar_pct",
-    "return_12_bar_pct",
-    "realized_volatility_24_scaled",
-    "trend_vs_ema20_pct",
-    "volume_ratio_deviation",
-    "average_range_14_pct",
+    "market_drawdown_48h_from_recent_peak_scaled",
+    "market_drawdown_168h_from_recent_peak_scaled",
+    "return_1h_pct",
+    "return_4h_pct",
+    "return_24h_pct",
+    "return_168h_pct",
+    "realized_volatility_24h_scaled",
+    "realized_volatility_168h_scaled",
+    "trend_vs_ema20h_pct",
+    "trend_vs_ema120h_pct",
+    "ema20h_vs_ema120h_spread_pct",
+    "volume_ratio_24h_deviation",
+    "average_range_14h_pct",
+    "rsi14_centered",
+    "macd_histogram_pct",
+    "range_position_24h",
 ]
 ACTION_NAMES = [
     "BLOCK_NEW_ENTRY",
@@ -93,50 +101,81 @@ def _position_key(asset: str, quantity: str, average_entry: str) -> str:
 
 
 def _feature_matrix(frame: pd.DataFrame) -> np.ndarray:
-    """Create eight bounded, scale-stable market-state features."""
-    close = pd.to_numeric(frame["close"], errors="coerce").to_numpy(dtype=np.float64)
-    high = pd.to_numeric(frame["high"], errors="coerce").to_numpy(dtype=np.float64)
-    low = pd.to_numeric(frame["low"], errors="coerce").to_numpy(dtype=np.float64)
+    """Build 16 causal multi-horizon features from closed 1H OHLCV bars."""
+    close = pd.to_numeric(frame["close"], errors="coerce").astype(float)
+    high = pd.to_numeric(frame["high"], errors="coerce").astype(float)
+    low = pd.to_numeric(frame["low"], errors="coerce").astype(float)
     volume = (
-        pd.to_numeric(frame["volume"], errors="coerce").to_numpy(dtype=np.float64)
-        if "volume" in frame else np.ones(len(frame), dtype=np.float64)
+        pd.to_numeric(frame["volume"], errors="coerce").astype(float)
+        if "volume" in frame else pd.Series(np.ones(len(frame)), index=frame.index)
     )
-    count = len(close)
-    output = np.zeros((count, 8), dtype=np.float64)
-    returns = np.zeros(count, dtype=np.float64)
-    returns[1:] = np.log(np.maximum(close[1:], 1e-12) / np.maximum(close[:-1], 1e-12))
-    ema20 = pd.Series(close).ewm(span=20, adjust=False, min_periods=20).mean().to_numpy()
-    volume_mean = pd.Series(volume).rolling(20, min_periods=5).mean().to_numpy()
-    volatility = pd.Series(returns).rolling(24, min_periods=12).std(ddof=1).fillna(0).to_numpy()
-    range_pct = np.divide(
-        high - low, np.maximum(close, 1e-12),
-        out=np.zeros_like(close), where=np.isfinite(close),
-    ) * 100.0
+    safe_close = close.clip(lower=1e-12)
+    log_return = np.log(safe_close / safe_close.shift(1)).replace([np.inf, -np.inf], np.nan).fillna(0.0)
 
-    for index in range(count):
-        start = max(0, index - 48)
-        peak = float(np.nanmax(high[start:index + 1]))
-        drawdown = close[index] / max(peak, 1e-12) - 1.0
-        ret1 = returns[index] * 100.0
-        ret3 = (math.log(close[index] / close[index - 3]) * 100.0) if index >= 3 and close[index - 3] > 0 else 0.0
-        ret12 = (math.log(close[index] / close[index - 12]) * 100.0) if index >= 12 and close[index - 12] > 0 else 0.0
-        trend = (close[index] / ema20[index] - 1.0) * 100.0 if np.isfinite(ema20[index]) and ema20[index] > 0 else 0.0
-        volume_deviation = volume[index] / volume_mean[index] - 1.0 if np.isfinite(volume_mean[index]) and volume_mean[index] > 0 else 0.0
-        range_start = max(0, index - 13)
-        average_range = float(np.nanmean(range_pct[range_start:index + 1]))
-        row = [
-            drawdown * 10.0,
-            ret1,
-            ret3,
-            ret12,
-            volatility[index] * 100.0,
-            trend,
-            volume_deviation,
-            average_range,
-        ]
-        output[index] = np.clip(np.nan_to_num(row, nan=0.0, posinf=0.0, neginf=0.0), -10.0, 10.0)
-    return output
+    ema20 = close.ewm(span=20, adjust=False, min_periods=20).mean()
+    ema120 = close.ewm(span=120, adjust=False, min_periods=60).mean()
+    volume_mean24 = volume.rolling(24, min_periods=6).mean()
+    volatility24 = log_return.rolling(24, min_periods=12).std(ddof=1).fillna(0.0)
+    volatility168 = log_return.rolling(168, min_periods=48).std(ddof=1).fillna(0.0)
 
+    range_pct = ((high - low) / safe_close * 100.0).replace([np.inf, -np.inf], np.nan)
+    average_range14 = range_pct.rolling(14, min_periods=1).mean().fillna(0.0)
+
+    change = close.diff().fillna(0.0)
+    average_gain = change.clip(lower=0.0).ewm(alpha=1.0 / 14.0, adjust=False).mean()
+    average_loss = (-change.clip(upper=0.0)).ewm(alpha=1.0 / 14.0, adjust=False).mean()
+    relative_strength = average_gain / (average_loss + 1e-12)
+    rsi14 = 100.0 - (100.0 / (1.0 + relative_strength))
+
+    ema12 = close.ewm(span=12, adjust=False, min_periods=12).mean()
+    ema26 = close.ewm(span=26, adjust=False, min_periods=26).mean()
+    macd_line = ema12 - ema26
+    macd_signal = macd_line.ewm(span=9, adjust=False, min_periods=9).mean()
+    macd_histogram_pct = (macd_line - macd_signal) / safe_close * 100.0
+
+    high48 = high.rolling(48, min_periods=1).max()
+    high168 = high.rolling(168, min_periods=1).max()
+    high24 = high.rolling(24, min_periods=1).max()
+    low24 = low.rolling(24, min_periods=1).min()
+    range24 = (high24 - low24).clip(lower=1e-12)
+
+    def past_return(bars: int) -> np.ndarray:
+        prior = safe_close.shift(bars)
+        values = np.log(safe_close / prior) * 100.0
+        return values.replace([np.inf, -np.inf], np.nan).fillna(0.0).to_numpy(dtype=np.float64)
+
+    drawdown48 = (safe_close / high48.clip(lower=1e-12) - 1.0) * 10.0
+    drawdown168 = (safe_close / high168.clip(lower=1e-12) - 1.0) * 10.0
+    trend20 = (safe_close / ema20.clip(lower=1e-12) - 1.0) * 100.0
+    trend120 = (safe_close / ema120.clip(lower=1e-12) - 1.0) * 100.0
+    ema_spread = (ema20 / ema120.clip(lower=1e-12) - 1.0) * 100.0
+    volume_deviation = volume / volume_mean24.clip(lower=1e-12) - 1.0
+    rsi_centered = (rsi14 - 50.0) / 50.0
+    range_position = 2.0 * (safe_close - low24) / range24 - 1.0
+
+    columns = [
+        drawdown48,
+        drawdown168,
+        pd.Series(past_return(1), index=frame.index),
+        pd.Series(past_return(4), index=frame.index),
+        pd.Series(past_return(24), index=frame.index),
+        pd.Series(past_return(168), index=frame.index),
+        volatility24 * 100.0,
+        volatility168 * 100.0,
+        trend20,
+        trend120,
+        ema_spread,
+        volume_deviation,
+        average_range14,
+        rsi_centered,
+        macd_histogram_pct,
+        range_position,
+    ]
+    matrix = np.column_stack([
+        pd.to_numeric(column, errors="coerce").replace([np.inf, -np.inf], np.nan).fillna(0.0).to_numpy(dtype=np.float64)
+        for column in columns
+    ])
+    return np.clip(np.nan_to_num(matrix, nan=0.0, posinf=0.0, neginf=0.0), -10.0, 10.0)
 
 def _net_return_pct(entry: float, exit_price: float, fee_rate: float) -> float:
     return ((exit_price * (1.0 - fee_rate)) / (entry * (1.0 + fee_rate)) - 1.0) * 100.0

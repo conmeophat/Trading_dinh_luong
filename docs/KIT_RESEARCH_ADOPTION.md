@@ -9,6 +9,13 @@ Nguồn tham khảo:
 - Metrics: https://github.com/Luciferbobo/KiT/blob/main/eval/cal_metrics.py
 - Feature representation: https://github.com/Luciferbobo/KiT/blob/main/kit_v1/data/features.py
 - Robust normalization: https://github.com/Luciferbobo/KiT/blob/main/kit_v1/data/normalize.py
+- Window preparation: https://github.com/Luciferbobo/KiT/blob/main/kit_v1/infer/window.py
+- Rectified-flow sampler: https://github.com/Luciferbobo/KiT/blob/main/kit_v1/infer/sampler.py
+- OHLC path reconstruction and path metrics: https://github.com/Luciferbobo/KiT/blob/main/kit_v1/infer/postprocess.py
+- DiT backbone: https://github.com/Luciferbobo/KiT/blob/main/kit_v1/model/dit.py
+- DiT block: https://github.com/Luciferbobo/KiT/blob/main/kit_v1/model/block.py
+- Attention: https://github.com/Luciferbobo/KiT/blob/main/kit_v1/model/attention.py
+- Embeddings / AdaLN: https://github.com/Luciferbobo/KiT/blob/main/kit_v1/model/embeddings.py and https://github.com/Luciferbobo/KiT/blob/main/kit_v1/model/adaln.py
 
 ## 1. KiT làm gì?
 
@@ -115,3 +122,23 @@ Tần suất chạm hai ngưỡng được phân loại theo đường OHLC từ
 Nếu high và low mô phỏng của cùng một nến cùng chạm hai ngưỡng, kết quả được đưa vào nhóm `ambiguous`, không tự phỏng đoán thứ tự. Ngưỡng -5% chỉ là mốc bất lợi để phân loại kịch bản nghiên cứu, **không phải lệnh stop-loss** và không thay đổi chính sách không bán lỗ/cổng SELL của engine. Đây chỉ là first-touch theo OHLC nến mô phỏng; không phải xác suất khớp lệnh hoặc đường đi tick thực tế.
 
 Không có thay đổi nào để DQN tự cập nhật trọng số hoặc tự tăng phân bổ theo các số liệu path mới. Cần hiệu chuẩn, benchmark và paper trading riêng trước khi cho phép số liệu mới ảnh hưởng đến risk budget.
+
+
+## 7. Những gì học được từ mã nguồn DiT và sampler
+
+Đọc trực tiếp implementation cho thấy KiT không phải chỉ là một Transformer thông thường:
+
+1. **Single-stream tokens:** `KlineDiT` nối register tokens, context tokens và target tokens vào cùng một chuỗi. Role embedding phân biệt context/target; calendar embedding thêm thời gian, phiên, thứ, tháng và event.
+2. **Shared AdaLN có hai trạng thái:** context dùng timestep 0, target dùng timestep flow hiện tại. Hai nhánh dùng chung trọng số AdaLN nhưng tạo modulation riêng. Mỗi DiT block chọn modulation theo role.
+3. **Attention ổn định và linh hoạt:** q/k được chuẩn hóa QK-RMSNorm, positional information dùng RoPE; backend có math, PyTorch SDPA và FlashAttention 2 khi phần cứng hỗ trợ.
+4. **MLP và residual gates:** block dùng SwiGLU, RMSNorm, shift/scale/gate theo role và khởi tạo zero-gate để bắt đầu gần identity.
+5. **Chỉ target được làm nhiễu:** sampler khởi tạo noise cho đoạn tương lai; context lịch sử giữ sạch. Rectified Flow tích phân từ t=1 về t=0 bằng Euler hoặc Heun, có classifier-free guidance riêng cho identity và history, cùng chunked inference để khống chế VRAM.
+6. **Hậu xử lý mới tạo ra giá có nghĩa:** model sinh năm kênh chuẩn hóa; hậu xử lý inverse normalization, tái dựng OHLCV từng bước và sau đó tính quantile bands, realized volatility, maximum drawdown.
+
+Mã cấu hình mặc định ví dụ dùng 32 bước lấy mẫu; lookback/horizon là quy định theo từng khung, không được tự tiện thay đổi so với checkpoint. Normalizer sử dụng MAD scale fit tới `train_end` và tanh soft clipping, tránh fit thông tin từ giai đoạn test vào thống kê train.
+
+### Tại sao chưa thay DQN bằng DiT?
+
+KiT-L dùng quy mô hàng trăm triệu tham số, inference phụ thuộc PyTorch/CUDA và checkpoint tương ứng với bộ feature, calendar, instrument IDs, normalization statistics, lookback/horizon cụ thể. Không thể nạp checkpoint KiT trực tiếp vào DQN Rust hiện tại: cấu trúc mạng, đầu vào, đầu ra và mục tiêu học hoàn toàn khác nhau.
+
+README KiT cũng đánh dấu training code và data-preparation scripts chưa hoàn tất tại thời điểm kiểm tra. Vì vậy, một kiến trúc DiT tự viết nhưng chưa được train trên tập OHLCV đủ lớn sẽ không tạo ra năng lực dự báo chỉ nhờ có nhiều layer. Hướng đúng là giữ DiT làm adapter research riêng, có checkpoint/data/normalizer tương thích, rồi so sánh out-of-sample với baseline trước khi cân nhắc vận hành.

@@ -301,6 +301,7 @@ fn huber_loss(error: f64) -> f64 {
 fn apply_gradient(
     model: &mut QNetwork,
     pass: &ForwardPass,
+    state: &[f64],
     action: usize,
     td_error: f64,
     importance_weight: f64,
@@ -365,19 +366,9 @@ fn apply_gradient(
     }
     for row in 0..HIDDEN_SIZE {
         for column in 0..INPUT_SIZE {
-            // State is bounded and used consistently in training and inference.
-            // The first layer input is reconstructed by the cached linear relation.
-            model.w1[row][column] -= LEARNING_RATE * delta1[row] * 0.0;
-        }
-        model.b1[row] -= LEARNING_RATE * delta1[row];
-    }
-}
-
-fn apply_first_layer_gradient(model: &mut QNetwork, state: &[f64], delta1: &[f64]) {
-    for row in 0..HIDDEN_SIZE {
-        for column in 0..INPUT_SIZE {
             model.w1[row][column] -= LEARNING_RATE * delta1[row] * state[column];
         }
+        model.b1[row] -= LEARNING_RATE * delta1[row];
     }
 }
 
@@ -455,15 +446,7 @@ fn train(input: TrainInput) -> Result<TrainOutput, String> {
                     .map(|next| model.w3[next][index] * delta3[next]).sum::<f64>();
                 delta2[index] = if current.z2[index] > 0.0 { gradient.clamp(-GRADIENT_CLIP, GRADIENT_CLIP) } else { 0.0 };
             }
-            let mut delta1 = vec![0.0; HIDDEN_SIZE];
-            for index in 0..HIDDEN_SIZE {
-                let gradient = (0..HIDDEN2_SIZE)
-                    .map(|next| model.w2[next][index] * delta2[next]).sum::<f64>();
-                delta1[index] = if current.z1[index] > 0.0 { gradient.clamp(-GRADIENT_CLIP, GRADIENT_CLIP) } else { 0.0 };
-            }
-
-            apply_gradient(&mut model, &current, sample.action, td_error, importance);
-            apply_first_layer_gradient(&mut model, &sample.state, &delta1);
+            apply_gradient(&mut model, &current, &sample.state, sample.action, td_error, importance);
             priorities[sample_index] = (td_error.abs() + PRIORITY_EPSILON).clamp(PRIORITY_EPSILON, 100.0);
 
             total_loss += loss;
@@ -494,7 +477,7 @@ fn train(input: TrainInput) -> Result<TrainOutput, String> {
             importance_sampling_beta_start: IMPORTANCE_BETA_START,
             target_sync_interval: TARGET_SYNC_INTERVAL,
             gradient_clip: GRADIENT_CLIP,
-            architecture: "16? no; 8-input / 64-64-32 shared torso / dueling value-advantage heads".to_string(),
+            architecture: "8-input / 64-64-32 shared torso / dueling value-advantage heads".to_string(),
             algorithm: "double_dueling_dqn_prioritized_replay_huber_v2".to_string(),
             model_generation: model.generation,
             action_names: ACTION_NAMES.iter().map(|value| value.to_string()).collect(),

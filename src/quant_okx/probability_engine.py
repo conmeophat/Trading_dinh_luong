@@ -6,12 +6,14 @@ All probabilities are raw model frequencies until walk-forward calibration exist
 """
 from __future__ import annotations
 
+import json
 import math
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
+from . import _rust_engine
 from .config import ALLOWED_INSTRUMENTS, load_settings
 from .forecast_tracking import record_engine_forecast
 from .okx_client import OKXPublicClient
@@ -30,59 +32,6 @@ def _finite(value: Any) -> float | None:
     except (TypeError, ValueError):
         return None
     return number if math.isfinite(number) else None
-
-
-def _sample_model_terminal_returns(
-    returns: np.ndarray,
-    *,
-    horizon_bars: int,
-    simulations: int,
-    model: str,
-    rng: np.random.Generator,
-    block_length: int,
-) -> np.ndarray:
-    """Generate terminal log returns in chunks to bound memory use."""
-    sample = np.asarray(returns, dtype=np.float64)
-    sample = sample[np.isfinite(sample)]
-    if sample.size < 20:
-        raise ValueError("Cần tối thiểu 20 suất sinh lợi hợp lệ để mô phỏng.")
-    mean = float(np.mean(sample))
-    sigma = float(np.std(sample, ddof=1))
-    if not math.isfinite(sigma) or sigma <= 1e-10:
-        sigma = 1e-10
-    # Shrink historical drift towards zero; a short crypto sample should not
-    # extrapolate a brief rally or crash as a permanent expected return.
-    drift = mean * sample.size / (sample.size + 120.0)
-    residuals = sample - mean
-    output = np.empty(simulations, dtype=np.float64)
-    batch_size = 1024
-
-    for offset in range(0, simulations, batch_size):
-        count = min(batch_size, simulations - offset)
-        if model == "block_bootstrap":
-            blocks = int(math.ceil(horizon_bars / block_length))
-            starts = rng.integers(0, residuals.size, size=(count, blocks))
-            shifts = np.arange(block_length, dtype=np.int64)
-            indices = (starts[:, :, None] + shifts[None, None, :]) % residuals.size
-            draws = residuals[indices].reshape(count, -1)[:, :horizon_bars]
-            path_returns = draws + drift
-        elif model == "student_t":
-            degrees_freedom = 5.0
-            draws = rng.standard_t(degrees_freedom, size=(count, horizon_bars))
-            draws /= math.sqrt(degrees_freedom / (degrees_freedom - 2.0))
-            path_returns = drift + sigma * draws
-        elif model == "gaussian":
-            path_returns = rng.normal(drift, sigma, size=(count, horizon_bars))
-        else:
-            raise ValueError(f"Mô hình mô phỏng không hợp lệ: {model}")
-
-        # A single bar cannot compound to a physically meaningless zero/infinite
-        # price in one step; the cap is disclosed as a numerical safety bound.
-        path_returns = np.clip(path_returns, -0.70, 0.70)
-        cumulative = np.sum(path_returns, axis=1)
-        output[offset:offset + count] = cumulative
-
-    return output
 
 
 def _distribution_summary(
@@ -288,41 +237,26 @@ def forecast_from_candles(
     current_price = float(close[-1])
     block_length = max(2, min(20, int(round(math.sqrt(log_returns.size) / 2.0))))
     bars_per_day = BARS_PER_DAY[timeframe]
-    rng = np.random.default_rng(seed)
-    horizon_results: dict[str, Any] = {}
-
-    for days in DEFAULT_HORIZONS_DAYS:
-        horizon_bars = days * bars_per_day
-        model_draws: dict[str, np.ndarray] = {}
-        counts = {
-            "block_bootstrap": int(simulations * MODEL_WEIGHTS["block_bootstrap"]),
-            "student_t": int(simulations * MODEL_WEIGHTS["student_t"]),
-        }
-        counts["gaussian"] = simulations - counts["block_bootstrap"] - counts["student_t"]
-        for model, count in counts.items():
-            model_draws[model] = _sample_model_terminal_returns(
-                log_returns,
-                horizon_bars=horizon_bars,
-                simulations=count,
-                model=model,
-                rng=rng,
-                block_length=block_length,
+    native_input = {
+        "log_returns": log_returns.tolist(),
+        "current_price": current_price,
+        "simulations": simulations,
+        "seed": int(seed),
+        "fee_rate": fee_rate,
+        "block_length": block_length,
+        "bars_per_day": bars_per_day,
+        "horizons_days": list(DEFAULT_HORIZONS_DAYS),
+    }
+    try:
+        native_result = json.loads(
+            _rust_engine.probability_forecast_json(
+                json.dumps(native_input, separators=(",", ":"), allow_nan=False)
             )
-        ensemble = np.concatenate([
-            model_draws["block_bootstrap"],
-            model_draws["student_t"],
-            model_draws["gaussian"],
-        ])
-        horizon_results[f"{days}d"] = {
-            "horizon_days": days,
-            "horizon_bars": horizon_bars,
-            "ensemble": _distribution_summary(ensemble, current_price, fee_rate),
-            "models": {
-                model: _distribution_summary(draws, current_price, fee_rate)
-                for model, draws in model_draws.items()
-            },
-            "ensemble_weights": MODEL_WEIGHTS,
-        }
+        )
+    except Exception as exc:
+        raise RuntimeError(f"Rust probability engine không chạy được: {exc}") from exc
+
+    horizon_results = native_result["horizons"]
 
     factors = add_quant_factors(candles)
     snapshot = factor_snapshot(factors, pair)
@@ -408,8 +342,15 @@ def forecast_from_candles(
             2,
         ),
         "simulations_per_horizon": simulations,
-        "models": MODEL_WEIGHTS,
-        "block_length_bars": block_length,
+        "models": native_result["model_weights"],
+        "probability_engine": {
+            "engine": native_result["engine"],
+            "engine_version": native_result["engine_version"],
+            "algorithm": native_result["algorithm"],
+            "seed": native_result["seed"],
+            "simulations_per_horizon": native_result["simulations_per_horizon"],
+        },
+        "block_length_bars": native_result["block_length_bars"],
         "horizons": horizon_results,
         "scalp_gate": scalp_gate,
         "quant_factors": snapshot,

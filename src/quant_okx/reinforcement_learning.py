@@ -247,7 +247,7 @@ def _rust_experiences(episodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "action": action,
                 "reward": reward,
                 "next_state": episode["next_state"],
-                "done": action == 0 or bool(episode.get("done", False)),
+                "done": bool(episode.get("done", False)),
             })
     return result
 
@@ -292,18 +292,31 @@ def _paired_bootstrap_lower_bound(
     champion_rewards: np.ndarray,
     *,
     draws: int = 1000,
+    block_size: int = 12,
     seed: int = 20261128,
 ) -> float | None:
+    """One-sided 95% lower bound using circular blocks, not IID rows.
+
+    Historical episodes overlap in time. Resampling short contiguous blocks
+    reduces the false precision caused by treating adjacent market samples
+    as independent observations.
+    """
     if len(candidate_rewards) != len(champion_rewards) or len(candidate_rewards) < 30:
         return None
     differences = np.asarray(candidate_rewards - champion_rewards, dtype=np.float64)
     if not np.isfinite(differences).all():
         return None
+    block = min(max(1, block_size), len(differences))
+    blocks_per_draw = int(np.ceil(len(differences) / block))
+    offsets = np.arange(block, dtype=np.int64)
     rng = np.random.default_rng(seed)
     means = np.empty(draws, dtype=np.float64)
     for index in range(draws):
-        sample = rng.choice(differences, size=len(differences), replace=True)
-        means[index] = float(np.mean(sample))
+        starts = rng.integers(0, len(differences), size=blocks_per_draw)
+        sampled_indices = np.concatenate([
+            (start + offsets) % len(differences) for start in starts
+        ])[:len(differences)]
+        means[index] = float(np.mean(differences[sampled_indices]))
     return float(np.quantile(means, 0.05))
 
 

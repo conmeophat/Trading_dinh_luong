@@ -443,9 +443,22 @@ def infer_active_policy(
     position_net_return_pct: float | None = None,
 ) -> dict[str, Any]:
     """Use a promoted DQN checkpoint as a research-only new-entry gate."""
-    active_model = _load_active_model(Path(model_path))
-    if active_model is None:
+    selected_path = Path(model_path)
+    if not selected_path.exists():
         return {"status": "NOT_TRAINED", "action": "NO_LEARNED_GATE"}
+    active_model = _load_active_model(selected_path)
+    if active_model is None:
+        return {
+            "status": "INVALID_MODEL_FAIL_CLOSED",
+            "action": "BLOCK_NEW_ENTRY",
+            "reason": "Checkpoint DQN không đọc/kiểm định được; khóa mua mới cho đến khi mô hình hợp lệ.",
+        }
+    if len(candles) < 60:
+        return {
+            "status": "INSUFFICIENT_POLICY_CANDLES",
+            "action": "BLOCK_NEW_ENTRY",
+            "reason": "Cần tối thiểu 60 nến 1H để đánh giá policy DQN.",
+        }
 
     features = _feature_matrix(candles)
     if len(features) == 0:

@@ -26,6 +26,8 @@ def test_forecast_returns_probabilities_and_quantiles():
     result = forecast_from_candles(candles(), "BTC-USDT", "4H", simulations=1000, seed=7)
     assert result["calibration"]["status"] == "NOT_CALIBRATED"
     assert result["instrument"] == "BTC-USDT"
+    assert result["probability_engine"]["engine"] == "rust"
+    assert result["probability_engine"]["algorithm"] == "rust_monte_carlo_ensemble_v2"
     assert set(result["horizons"]) == {"1d", "7d", "30d", "90d"}
     for horizon in result["horizons"].values():
         summary = horizon["ensemble"]

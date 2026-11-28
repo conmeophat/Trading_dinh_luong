@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+import math
 import time
 
 import httpx
@@ -54,7 +55,7 @@ class OKXPublicClient:
             price = float(rows[0]["last"])
         except (KeyError, TypeError, ValueError) as exc:
             raise OKXAPIError(f"Ticker {instrument} không có giá last hợp lệ.") from exc
-        if not pd.notna(price) or price <= 0:
+        if not math.isfinite(price) or price <= 0:
             raise OKXAPIError(f"Ticker {instrument} có giá last không hợp lệ.")
         return price
 

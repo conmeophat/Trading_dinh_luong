@@ -36,6 +36,7 @@ from .ai_forecasts import (
 from .portfolio_brain import calculate_portfolio_brain
 from .account_brain import analyze_account_portfolio
 from .portfolio_store import ASSETS as PORTFOLIO_ASSETS, PortfolioStore, PortfolioStoreError
+from .reinforcement_learning import check_positions_and_learn, format_learning_status
 from .news_intelligence import (
     DEFAULT_STORE,
     NewsScoreError,
@@ -628,6 +629,8 @@ class TelegramQuantBot:
             headers={"User-Agent": "quant-okx-telegram/1.0"},
         )
         self.base_url = f"{TELEGRAM_API}/bot{self.token}"
+        self.last_reinforcement_check_at = 0.0
+        self.reinforcement_check_interval_seconds = 300.0
 
     @classmethod
     def from_environment(cls) -> "TelegramQuantBot":
@@ -916,6 +919,7 @@ class TelegramQuantBot:
             "/ai-prompts — Tạo ba prompt riêng cho ChatGPT, DeepSeek và Gemini.\n"
             "/ai-forecast — Xem dự báo AI đã nhập và mức bất đồng.\n"
             "/forecast-score — Chấm dự báo đã đến hạn bằng giá thực tế và Brier score.\n"
+            "/learning — Kiểm tra trạng thái học tăng cường DQN và kích hoạt học nếu vị thế lỗ ròng >=10%.\n"
             "/score — Xem điểm AI đã nhập gần nhất.\n"
             "/status — Kiểm tra cấu hình và trạng thái dữ liệu.\n"
             "/import — Hướng dẫn gửi khối điểm AI.\n"
@@ -953,6 +957,10 @@ class TelegramQuantBot:
 
         if command == "recommend":
             self._run_account_recommendations(chat_id)
+            return
+
+        if command == "learning":
+            self._run_reinforcement_learning_check(chat_id)
             return
 
         if command in {"forecast", "probability"}:
@@ -1253,6 +1261,37 @@ class TelegramQuantBot:
             "Tôi chưa nhận ra lệnh hoặc khối điểm AI. Gõ /help để xem hướng dẫn.",
         )
 
+    def _run_reinforcement_learning_check(self, chat_id: int) -> None:
+        try:
+            report = check_positions_and_learn(self.portfolio_store)
+            self.send_text(chat_id, format_learning_status(report))
+        except Exception as exc:
+            LOG.exception("Reinforcement learning monitor failed")
+            self.send_text(chat_id, "Không kiểm tra được bộ não học tăng cường: " + str(exc))
+
+    def _maybe_run_reinforcement_learning_monitor(self) -> None:
+        if not self.allowed_user_ids:
+            return
+        now = time.monotonic()
+        if now - self.last_reinforcement_check_at < self.reinforcement_check_interval_seconds:
+            return
+        self.last_reinforcement_check_at = now
+        try:
+            report = check_positions_and_learn(self.portfolio_store)
+            events = report.get("triggered_learning_events", [])
+            if not events:
+                return
+            message = format_learning_status(report)
+            # The bot only accepts private allowlisted users. User ID is the
+            # destination chat ID for those private conversations.
+            for user_id in sorted(self.allowed_user_ids):
+                try:
+                    self.send_text(user_id, message)
+                except Exception:
+                    LOG.exception("Could not send reinforcement learning notification")
+        except Exception:
+            LOG.exception("Automatic reinforcement learning monitor failed")
+
     def run_forever(self) -> None:
         # A bot token must use either webhooks or getUpdates, not both.
         webhook_info = self._call("getWebhookInfo")
@@ -1287,6 +1326,7 @@ class TelegramQuantBot:
                         LOG.exception("Failed to process Telegram update")
                     finally:
                         offset = int(update["update_id"]) + 1
+                self._maybe_run_reinforcement_learning_monitor()
             except KeyboardInterrupt:
                 LOG.info("Telegram bot stopped by keyboard interrupt.")
                 return

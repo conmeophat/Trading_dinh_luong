@@ -34,7 +34,7 @@ LOSS_RESET_PCT = -8.0
 MIN_EPISODES = 60
 HIDDEN_RUST_EPOCHS = 40
 FEATURE_NAMES = [
-    "simulated_position_return_scaled",
+    "market_drawdown_from_recent_peak_scaled",
     "return_1_bar_pct",
     "return_3_bar_pct",
     "return_12_bar_pct",
@@ -161,16 +161,13 @@ def _make_episodes(
             # Historical examples simulate buying 7 days earlier, so the
             # first feature matches the live position's net return context.
             simulated_position_return = close[index] / max(close[index - 168], 1e-12) - 1.0
-            state = features[index].copy()
-            state[0] = float(np.clip(simulated_position_return * 10.0, -10.0, 10.0))
-            if state[0] > -0.8:
+            # Filter on a hypothetical seven-day losing position, but feed the
+            # same market-structure feature vector to training and live inference.
+            if simulated_position_return > -0.08:
                 continue
+            state = features[index].copy()
             next_index = min(index + horizon, len(frame) - 1)
             next_state = features[next_index].copy()
-            next_position_return = (
-                close[next_index] / max(close[next_index - 168], 1e-12) - 1.0
-            )
-            next_state[0] = float(np.clip(next_position_return * 10.0, -10.0, 10.0))
             entry = float(close[index])
             exit_now = float(close[index + horizon])
             adverse_now = max(0.0, (1.0 - float(np.min(low[index + 1:index + horizon + 1])) / entry) * 100.0)
@@ -477,9 +474,9 @@ def infer_active_policy(
     features = _feature_matrix(candles)
     if len(features) == 0:
         return {"status": "UNAVAILABLE", "action": "BLOCK_NEW_ENTRY"}
+    # The DQN sees the same market-only features used in its training data.
+    # The held-position PNL is a separate hard safety gate below.
     state = features[-1].copy()
-    if position_net_return_pct is not None:
-        state[0] = float(np.clip(position_net_return_pct / 10.0, -10.0, 10.0))
     prediction = json.loads(_rust_engine.predict_reinforcement_json(
         json.dumps(
             {"model": active_model, "state": state.tolist()},

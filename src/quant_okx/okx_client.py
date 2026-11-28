@@ -41,6 +41,23 @@ class OKXPublicClient:
             )
         return payload
 
+    def get_last_price(self, instrument: str) -> float:
+        """Return the latest public Spot ticker price without account credentials."""
+        payload = self._get(
+            "/api/v5/market/ticker",
+            {"instId": instrument},
+        )
+        rows = payload.get("data", [])
+        if not rows or not isinstance(rows[0], dict):
+            raise OKXAPIError(f"OKX không trả ticker cho {instrument}.")
+        try:
+            price = float(rows[0]["last"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise OKXAPIError(f"Ticker {instrument} không có giá last hợp lệ.") from exc
+        if not pd.notna(price) or price <= 0:
+            raise OKXAPIError(f"Ticker {instrument} có giá last không hợp lệ.")
+        return price
+
     def get_candles(
         self,
         instrument: str,

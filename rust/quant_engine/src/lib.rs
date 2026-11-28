@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::str::FromStr;
 
 mod probability;
+mod reinforcement;
 
 const ZERO: Decimal = Decimal::ZERO;
 const ONE: Decimal = Decimal::ONE;
@@ -2705,6 +2706,8 @@ fn _rust_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(portfolio_brain_json, m)?)?;
     m.add_function(wrap_pyfunction!(allocate_account_json, m)?)?;
     m.add_function(wrap_pyfunction!(probability::probability_forecast_json, m)?)?;
+    m.add_function(wrap_pyfunction!(reinforcement::train_reinforcement_model_json, m)?)?;
+    m.add_function(wrap_pyfunction!(reinforcement::predict_reinforcement_json, m)?)?;
     m.add_function(wrap_pyfunction!(engine_version, m)?)?;
     Ok(())
 }

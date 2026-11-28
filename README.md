@@ -26,44 +26,65 @@ Hệ thống nghiên cứu định lượng OKX Spot cho BTC-USDT, ETH-USDT và 
 
 > **Lưu ý quan trọng:** Đây là hệ thống nghiên cứu và hỗ trợ quyết định, không phải bot giao dịch tự động. Không có đồng bộ tài khoản OKX riêng tư hoặc xác nhận lệnh khớp thực tế. Các ngưỡng lợi nhuận/điểm số không bảo đảm kết quả tương lai.
 
+## Trạng thái dự án
+
+| Hạng mục | Trạng thái hiện tại |
+|---|---|
+| Python package | `0.9.0` |
+| Native Rust engine | `0.7.0` |
+| Thị trường | OKX Spot — BTC-USDT, ETH-USDT, SOL-USDT |
+| Khung nến chính | 1H, 4H, 1D |
+| Xử lý dữ liệu | OKX public REST API; nến đã đóng; phân trang lịch sử |
+| Giao diện | CLI và Telegram Bot (long polling) |
+| Trạng thái giao dịch | Research / backtest / lập kế hoạch; **chưa đặt lệnh thật** |
+
+Dự án chia rõ phần tính toán định lượng và phần giao tiếp. Rust là lõi tính chỉ báo, chiến lược, quản trị SELL, backtest, mô phỏng xác suất và DQN; Python lấy dữ liệu, quản lý cấu hình/sổ danh mục cục bộ, điều phối và trình bày báo cáo.
+
 ## Kiến trúc
 
-```
+```text
 OKX public REST API
-       |  OHLCV / ticker
-       v
-PYTHON DATA + ORCHESTRATION
-  - OKX client, settings, .env
-  - Portfolio ledger / account brain
-  - News, AI forecasts, prediction markets
-  - CLI, Telegram polling, monitoring
-       |
-       | JSON qua PyO3
-       v
-NATIVE RUST QUANT ENGINE
-  - Indicators / BUY-SELL-HOLD / position sizing
-  - Decimal PnL / fee-aware exit guard / backtest
-  - DCA and multi-factor calculations
-  - Probability simulation engine
-  - DQN training and policy inference
-       |
-       | kết quả đã cấu trúc
-       v
-PYTHON REPORTS / TELEGRAM / CLI
+  ├─ OHLCV / historical candles
+  └─ ticker / last price
+          |
+          v
+Python data adapters + application services
+  ├─ OKX pagination / closed-candle filtering
+  ├─ news & AI forecast import
+  ├─ portfolio ledger (local, manual reconciliation)
+  └─ CLI / Telegram long polling
+          |
+          | validated JSON
+          v
+PyO3 boundary
+          |
+          v
+NATIVE RUST ENGINE
+  ├─ Multi-factor Quant: trend / momentum / ADX-DMI / volume / volatility
+  ├─ Grid / Darvas / DCA planning and position sizing
+  ├─ Decimal PnL guard and profit-only SELL gate
+  ├─ Backtesting and daily / weekly scorecards
+  ├─ Monte Carlo probability ensemble
+  └─ DQN reinforcement-learning train / inference
+          |
+          | structured JSON
+          v
+Python reports / Telegram responses / local research records
 ```
 
 ### Phân chia trách nhiệm
 
 | Thành phần | Ngôn ngữ | Vai trò |
 |---|---|---|
-| OKX public market data | Python | Lấy OHLCV/ticker công khai; không cần API key tài khoản |
-| Indicators / strategy / backtest | Rust | Tính toán chỉ báo, tín hiệu, sizing, PnL và mô phỏng |
-| Probability / reinforcement core | Rust | Mô phỏng xác suất và huấn luyện/suy luận DQN |
-| News / AI forecast / prediction markets | Python | Chuẩn hóa dữ liệu nghiên cứu, nhập dự báo và theo dõi kết quả |
-| Portfolio / account brain | Python + Rust | Đọc sổ vị thế cục bộ và tính đề xuất phân bổ |
-| Telegram / CLI | Python | Nhận lệnh, điều phối, trình bày kết quả và giám sát định kỳ |
-
-> Python không âm thầm thay thế Rust bằng một engine tính toán dự phòng nếu native extension chưa được cài đặt. Hãy cài dự án qua Maturin theo hướng dẫn bên dưới.
+| OKX public data adapter | Python | Lấy ticker và nến Spot đã đóng; phân trang lịch sử |
+| Multi-factor indicators / signals | Rust | EMA, RSI, ATR, MACD, ADX/DMI, volume flow, cấu trúc giá, BUY/SELL/HOLD |
+| Grid / Darvas / DCA planning | Rust + Python adapter | Tạo kế hoạch, kiểm tra cổng rủi ro và ngân sách |
+| PnL / fees / SELL guard | Rust | Decimal PnL; kiểm tra lợi nhuận ròng sau phí |
+| Backtesting / scorecards | Rust | Mô phỏng giao dịch, drawdown và thống kê ngày/tuần |
+| Probability engine | Rust + Python adapter | Monte Carlo ensemble, kết quả xác suất và định dạng báo cáo |
+| DQN reinforcement module | Rust + Python adapter | Huấn luyện, suy luận và kiểm định checkpoint |
+| Portfolio / P2P ledger | Python | Sổ tài sản cục bộ do người dùng nhập/đối soát |
+| CLI / Telegram | Python | Điều phối tác vụ, bảo vệ truy cập và trình bày kết quả |
 
 ## Quy tắc lợi nhuận và thoát vị thế
 
@@ -72,7 +93,7 @@ PYTHON REPORTS / TELEGRAM / CLI
 - PnL ròng âm dù chỉ một lượng nhỏ: không bán.
 - PnL bằng 0: không bán.
 - PnL dương nhưng dưới 1,5%: vẫn giữ.
-- Tính PnL và giá bán tối thiểu bằng \`rust_decimal::Decimal\`, không làm tròn thành số thực trước khi kiểm tra.
+- Tính PnL và giá bán tối thiểu bằng `rust_decimal::Decimal`, không làm tròn thành số thực trước khi kiểm tra.
 - Engine có một lớp kiểm tra cuối trong hàm đóng vị thế; nếu điều kiện lợi nhuận không đạt, Rust từ chối đóng.
 - Không force-close vị thế khi hết dữ liệu backtest. Vị thế chưa đạt mục tiêu được báo cáo là vị thế mở, cùng PnL chưa thực hiện và giá bán tối thiểu.
 
@@ -80,44 +101,47 @@ PYTHON REPORTS / TELEGRAM / CLI
 
 ## Cấu trúc mã nguồn
 
+```text
+.
+├─ pyproject.toml
+├─ .env.example
+├─ Procfile
+├─ rust/
+│  └─ quant_engine/
+│     ├─ Cargo.toml
+│     └─ src/
+│        ├─ lib.rs                  # PyO3 exports + native Quant / backtest
+│        ├─ probability.rs          # Monte Carlo probability engine
+│        └─ reinforcement.rs        # Native DQN train / inference
+├─ src/quant_okx/
+│  ├─ config.py                    # Settings + automatic .env loading
+│  ├─ okx_client.py                # Public OKX ticker / candle history
+│  ├─ indicators.py                # Rust indicator adapter
+│  ├─ strategy.py                  # Rust signal adapter
+│  ├─ backtest.py                  # Rust backtest adapter
+│  ├─ portfolio_brain.py           # Grid / Darvas / DCA / Quant plan
+│  ├─ account_brain.py             # Cross-asset capital allocation
+│  ├─ portfolio_store.py           # Local P2P / balance ledger
+│  ├─ dca.py                        # Multi-level DCA planning
+│  ├─ probability_engine.py         # Forecast orchestration
+│  ├─ forecast_tracking.py         # Forecast outcomes / Brier score
+│  ├─ ai_forecasts.py              # ChatGPT / DeepSeek / Gemini imports
+│  ├─ news_intelligence.py         # News prompt / score validation
+│  ├─ reinforcement_learning.py    # DQN training / trigger / publisher
+│  ├─ multi_timeframe.py           # 30S / 5M / 15M confirmation
+│  ├─ halving_cycle.py             # Bitcoin halving context
+│  ├─ event_study.py               # Halving historical event study
+│  ├─ quant_factors.py              # Descriptive research factors
+│  ├─ prediction_markets.py        # Public prediction-market context
+│  ├─ cli.py                        # Command-line interface
+│  └─ telegram_bot.py              # Telegram long-polling bot
+├─ models/reinforcement/
+│  └─ README.md                    # Active checkpoint publishing notes
+├─ tests/                           # Python integration / unit tests
+└─ README.md
 ```
-rust/quant_engine/
-  Cargo.toml
-  src/
-    lib.rs                  # Native quant core và PyO3 bindings
-    probability.rs          # Probability / scenario engine
-    reinforcement.rs        # Native DQN training và inference
 
-src/quant_okx/
-  __init__.py               # Phiên bản package
-  config.py                 # Cấu hình và tự nạp .env
-  okx_client.py             # OKX public REST market data
-  indicators.py             # Adapter chỉ báo Rust
-  strategy.py               # Adapter tín hiệu Rust
-  backtest.py               # Adapter backtest Rust
-  multi_timeframe.py        # Nến xác nhận đa khung
-  quant_factors.py          # Nhóm yếu tố định lượng
-  dca.py                    # Kế hoạch DCA nhiều tầng
-  portfolio_brain.py        # Hybrid Grid / Darvas / DCA / Quant
-  portfolio_store.py        # Sổ tài khoản cục bộ
-  account_brain.py          # Đề xuất phân bổ tài khoản
-  probability_engine.py     # Điều phối mô phỏng xác suất
-  reinforcement_learning.py # Tạo episode, kiểm định và quản lý DQN
-  news_intelligence.py      # Điểm tin tức AI BTC / ETH / SOL
-  ai_forecasts.py           # Nhập và tổng hợp dự báo từ nhiều AI
-  forecast_tracking.py      # Theo dõi dự báo và Brier score
-  prediction_markets.py     # Adapter prediction markets công khai
-  halving_cycle.py          # Bối cảnh chu kỳ Bitcoin halving
-  event_study.py            # Nghiên cứu sự kiện halving
-  telegram_bot.py           # Telegram bot và monitor
-  cli.py                    # Giao diện dòng lệnh
-
-tests/                      # Python integration / regression tests
-models/reinforcement/      # README và vị trí checkpoint được promote
-data/                       # Dữ liệu cá nhân cục bộ; không commit lên Git
-```
-
-Native extension `quant_okx._rust_engine` được Maturin biên dịch trong quá trình cài đặt; không chỉnh sửa hoặc tạo thủ công tệp binary này.
+Tệp dữ liệu phát sinh trong `data/` như sổ danh mục, lịch sử tin tức, dự báo và checkpoint cục bộ được loại khỏi Git bằng `.gitignore`. Không xóa hoặc đưa dữ liệu tài khoản cá nhân vào repository công khai.
 
 ## Cài đặt trên Windows PowerShell
 
@@ -125,75 +149,98 @@ Native extension `quant_okx._rust_engine` được Maturin biên dịch trong qu
 
 Mở PowerShell và chạy:
 
-\`\`\`powershell
+```powershell
 winget install Rustlang.Rustup
-\`\`\`
+```
 
 Hoàn tất cài đặt, đóng PowerShell và mở cửa sổ mới. Nếu được nhắc, cài Visual Studio C++ Build Tools theo hướng dẫn của bộ cài Rust.
 
 Kiểm tra:
 
-\`\`\`powershell
+```powershell
 rustc --version
 cargo --version
-\`\`\`
+```
 
 Nếu PowerShell chưa nhận lệnh, kiểm tra PATH có thư mục:
-\`$env:USERPROFILE\\.cargo\\bin\`
+`$env:USERPROFILE\\.cargo\\bin`
 
 Hướng dẫn chính thức: [Install Rust](https://rust-lang.org/install).
 
 ### 2. Tải dự án và cài Python package
 
-\`\`\`powershell
+```powershell
 git clone https://github.com/conmeophat/Trading_dinh_luong.git
 cd Trading_dinh_luong
 
 py -3.14 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 
+Copy-Item .env.example .env
+notepad .env
+
 python -m pip install --upgrade pip
 python -m pip install -e ".[dev]"
-\`\`\`
+```
 
-Lệnh \`pip install -e ".[dev]"\` dùng maturin để biên dịch Rust extension và cài package vào môi trường Python hiện tại. Cần Rust toolchain trước khi chạy lệnh này.
+Lệnh `pip install -e ".[dev]"` dùng maturin để biên dịch Rust extension và cài package vào môi trường Python hiện tại. Cần Rust toolchain (Rust 1.85 trở lên) trước khi chạy lệnh này.
 
-Nếu máy đang dùng Python 3.11 hoặc 3.12, thay \`py -3.14\` bằng phiên bản đã cài, ví dụ \`py -3.12\`.
+Lệnh `Copy-Item .env.example .env` tạo tệp cấu hình riêng. Mở `.env` để điền Telegram token và các tuỳ chọn cần thiết; `config.py` tự nạp tệp này khi ứng dụng khởi động. Tệp `.env` đã được Git ignore. Không commit hoặc gửi token thật lên GitHub.
+
+Nếu máy đang dùng Python 3.11 hoặc 3.12, thay `py -3.14` bằng phiên bản đã cài, ví dụ `py -3.12`.
 
 ### 3. Kiểm thử cả Rust và Python
 
-\`\`\`powershell
+```powershell
 cargo test --manifest-path rust/quant_engine/Cargo.toml
 python -m pytest -q
-\`\`\`
+```
 
 ## Chạy Quant Engine
 
-\`\`\`powershell
+```powershell
 python -m quant_okx.cli --bar 4H --limit 300 --initial-cash 1000
-\`\`\`
+```
 
-Khung hỗ trợ: \`1H\`, \`4H\`, \`1D\`.
+Khung hỗ trợ: `1H`, `4H`, `1D`.
 
 Đổi danh sách tài sản:
 
-\`\`\`powershell
+```powershell
 python -m quant_okx.cli --instruments BTC-USDT,ETH-USDT,SOL-USDT --bar 4H --limit 300
-\`\`\`
+```
 
-Trong báo cáo, trường \`engine\` phải là \`rust\`. Nếu extension chưa được biên dịch/cài đặt, package sẽ báo lỗi import; không âm thầm chuyển sang thuật toán Python dự phòng.
+Trong báo cáo, trường `engine` phải là `rust`. Nếu extension chưa được biên dịch/cài đặt, package sẽ báo lỗi import; không âm thầm chuyển sang thuật toán Python dự phòng.
+
+
+Chạy mô phỏng xác suất:
+```powershell
+python -m quant_okx.cli --forecast --bar 4H --forecast-simulations 6000
+```
+
+Tạo prompt cho ba AI:
+```powershell
+python -m quant_okx.cli --forecast-prompts --bar 4H
+```
+
+Chạy Telegram bot sau khi đã điền `TELEGRAM_BOT_TOKEN` và `TELEGRAM_ALLOWED_USER_IDS` trong `.env`:
+```powershell
+python -m quant_okx.telegram_bot
+```
 
 ## Halving Event Study
 
-Chuẩn bị CSV BTC daily thực với các cột \`timestamp,open,high,low,close,volume\`, đủ phạm vi lịch sử cần nghiên cứu:
+Chuẩn bị CSV BTC daily thực với các cột `timestamp,open,high,low,close,volume`, đủ phạm vi lịch sử cần nghiên cứu:
 
-\`\`\`powershell
+```powershell
 python -m quant_okx.cli --bar 4H --limit 300 --btc-daily-csv .\data\BTC-USDT-1D.csv
-\`\`\`
+```
 
 Halving calendar và event study là lớp nghiên cứu Python; nó chưa được dùng làm tín hiệu mua/bán hay thay đổi khối lượng lệnh trong Rust Core.
 
 ## Cấu hình
+
+Ứng dụng tự đọc tệp `.env` tại thư mục dự án thông qua `python-dotenv`. Biến môi trường của hệ điều hành vẫn được ưu tiên hơn giá trị trong `.env`. Bắt đầu bằng cách sao chép `.env.example`; chỉ điền token khi thực sự dùng Telegram hoặc bật xuất bản checkpoint DQN.
 
 Tệp `.env.example` chứa mẫu biến môi trường. Tạo `.env` cục bộ một lần:
 
@@ -206,25 +253,25 @@ notepad .env
 
 Nếu chạy trên máy chủ, đặt các giá trị tương ứng trong phần Secrets/Variables của nền tảng triển khai thay vì tạo tệp `.env` trên GitHub.
 
-- \`OKX_BASE_URL\`: mặc định \`https://www.okx.com\`.
-- \`OKX_INSTRUMENTS\`: \`BTC-USDT,ETH-USDT,SOL-USDT\`.
-- \`OKX_BAR\`: \`1H\`, \`4H\`, \`1D\`.
-- \`OKX_FEE_RATE\`: giả định phí mỗi chiều; phải thay bằng phí tài khoản OKX thật.
-- \`INITIAL_CASH\`: vốn backtest USDT.
-- \`RISK_PER_TRADE\`: ngân sách sizing theo độ biến động; đây không phải mức lỗ tối đa vì chiến lược không có stop-loss bán.
-- \`MAX_ALLOCATION\`: tỷ lệ vốn tối đa cho một vị thế.
-- \`ATR_SIZING_MULTIPLE\`: hệ số ATR dùng để sizing, không dùng làm stop-loss.
-- \`MIN_NET_PROFIT_PCT\`: mặc định 1.5; không cho thấp hơn 1.5.
-- \`DAILY_RETURN_TARGET_PCT\`: mặc định 1.5; là benchmark đo lường.
+- `OKX_BASE_URL`: mặc định `https://www.okx.com`.
+- `OKX_INSTRUMENTS`: `BTC-USDT,ETH-USDT,SOL-USDT`.
+- `OKX_BAR`: `1H`, `4H`, `1D`.
+- `OKX_FEE_RATE`: giả định phí mỗi chiều; phải thay bằng phí tài khoản OKX thật.
+- `INITIAL_CASH`: vốn backtest USDT.
+- `RISK_PER_TRADE`: ngân sách sizing theo độ biến động; đây không phải mức lỗ tối đa vì chiến lược không có stop-loss bán.
+- `MAX_ALLOCATION`: tỷ lệ vốn tối đa cho một vị thế.
+- `ATR_SIZING_MULTIPLE`: hệ số ATR dùng để sizing, không dùng làm stop-loss.
+- `MIN_NET_PROFIT_PCT`: mặc định 1.5; không cho thấp hơn 1.5.
+- `DAILY_RETURN_TARGET_PCT`: mặc định 1.5; là benchmark đo lường.
 
 Ví dụ:
 
-\`\`\`powershell
+```powershell
 $env:MIN_NET_PROFIT_PCT = "1.5"
 $env:DAILY_RETURN_TARGET_PCT = "1.5"
 $env:OKX_FEE_RATE = "0.001"
 python -m quant_okx.cli --bar 4H --limit 300
-\`\`\`
+```
 
 ## CI và kiểm thử
 
@@ -260,145 +307,158 @@ Mô-đun này hỗ trợ quy trình **ChatGPT bản web + nhập điểm thủ c
 
 1. Tạo prompt theo mốc thời gian và lần đánh giá gần nhất:
 
-\`\`\`powershell
+```powershell
 python -m quant_okx.cli --news-prompt > .\news_prompt.txt
 notepad .\news_prompt.txt
-\`\`\`
+```
 
-2. Sao chép toàn bộ nội dung trong \`news_prompt.txt\`, dán vào ChatGPT bản web có bật tìm kiếm Internet. Chờ AI hoàn thành nghiên cứu và sao chép **khối máy đọc ở cuối báo cáo** vào tệp \`ai_news_result.txt\`.
+2. Sao chép toàn bộ nội dung trong `news_prompt.txt`, dán vào ChatGPT bản web có bật tìm kiếm Internet. Chờ AI hoàn thành nghiên cứu và sao chép **khối máy đọc ở cuối báo cáo** vào tệp `ai_news_result.txt`.
 
-\`\`\`powershell
+```powershell
 notepad .\ai_news_result.txt
-\`\`\`
+```
 
 3. Nhập kết quả và lưu vào lịch sử cục bộ:
 
-\`\`\`powershell
+```powershell
 python -m quant_okx.cli --import-news-score .\ai_news_result.txt
-\`\`\`
+```
 
-4. Chạy phân tích định lượng bình thường. Báo cáo mỗi tài sản sẽ có thêm trường \`news_intelligence\`:
+4. Chạy phân tích định lượng bình thường. Báo cáo mỗi tài sản sẽ có thêm trường `news_intelligence`:
 
-\`\`\`powershell
+```powershell
 python -m quant_okx.cli --bar 4H --limit 300 --initial-cash 1000
-\`\`\`
+```
 
-Lịch sử được lưu tại \`data/news_assessments.jsonl\` (đã đưa vào \`.gitignore\`, không đẩy kết quả nghiên cứu cá nhân lên GitHub). Lần chạy prompt tiếp theo sẽ bắt đầu từ \`AS_OF\` của lần đánh giá trước. Lần đầu tiên sẽ rà soát tối thiểu 72 giờ gần nhất.
+Lịch sử được lưu tại `data/news_assessments.jsonl` (đã đưa vào `.gitignore`, không đẩy kết quả nghiên cứu cá nhân lên GitHub). Lần chạy prompt tiếp theo sẽ bắt đầu từ `AS_OF` của lần đánh giá trước. Lần đầu tiên sẽ rà soát tối thiểu 72 giờ gần nhất.
 
 ### Mô hình chấm điểm
 
 Có 9 nhóm với trọng số cố định: vĩ mô 15%, ETF/tổ chức 15%, cá voi/on-chain 15%, spot 10%, phái sinh 10%, tâm lý 10%, pháp lý/địa chính trị 10%, nội tại mạng lưới 10%, thị trường liên quan 5%.
 
-Mỗi nhóm có điểm từ -100 đến +100. Prompt yêu cầu AI xuất 27 điểm thành phần (9 nhóm x 3 tài sản), cùng 3 điểm tổng, độ tin cậy, độ bao phủ, thời điểm đánh giá và số sự kiện chưa xác minh. Khi đủ 9 điểm thành phần cho một tài sản, Python tự tính lại điểm có trọng số; nếu tổng AI báo cáo lệch hơn 3 điểm, báo cáo sẽ đánh dấu \`integrity_warning\` và không xem điểm đó là dữ liệu đủ điều kiện.
+Mỗi nhóm có điểm từ -100 đến +100. Prompt yêu cầu AI xuất 27 điểm thành phần (9 nhóm x 3 tài sản), cùng 3 điểm tổng, độ tin cậy, độ bao phủ, thời điểm đánh giá và số sự kiện chưa xác minh. Khi đủ 9 điểm thành phần cho một tài sản, Python tự tính lại điểm có trọng số; nếu tổng AI báo cáo lệch hơn 3 điểm, báo cáo sẽ đánh dấu `integrity_warning` và không xem điểm đó là dữ liệu đủ điều kiện.
 
 ### Kiểm tra độ mới và chất lượng
 
-Mặc định điểm tin tức chỉ được đánh dấu \`fresh\` khi:
-- \`AS_OF\` có múi giờ và không quá 6 giờ.
+Mặc định điểm tin tức chỉ được đánh dấu `fresh` khi:
+- `AS_OF` có múi giờ và không quá 6 giờ.
 - Độ tin cậy của tài sản ít nhất 60/100.
 - Tỷ lệ bao phủ ít nhất 60%.
 - Không có chênh lệch lớn giữa tổng AI báo cáo và tổng hệ thống tự tính.
 
-Điểm thiếu metadata vẫn được lưu để tham khảo nhưng sẽ có trạng thái như \`unverified_timestamp\` hoặc \`incomplete_metadata\`. Tuổi tối đa có thể thay đổi bằng \`--news-max-age-hours 3\`.
+Điểm thiếu metadata vẫn được lưu để tham khảo nhưng sẽ có trạng thái như `unverified_timestamp` hoặc `incomplete_metadata`. Tuổi tối đa có thể thay đổi bằng `--news-max-age-hours 3`.
 
-Nếu chỉ dán ba dòng \`BTC=...\`, \`ETH=...\`, \`SOL=...\`, hệ thống vẫn lưu được điểm nhưng đánh dấu là chưa xác minh thời điểm/độ bao phủ. Khuyến nghị dán toàn bộ khối máy đọc do prompt tạo ra.
+Nếu chỉ dán ba dòng `BTC=...`, `ETH=...`, `SOL=...`, hệ thống vẫn lưu được điểm nhưng đánh dấu là chưa xác minh thời điểm/độ bao phủ. Khuyến nghị dán toàn bộ khối máy đọc do prompt tạo ra.
 
 ### Giới hạn tích hợp có chủ đích
 
-- Điểm AI được đưa vào báo cáo dưới \`news_intelligence\` và gắn với BTC/ETH/SOL.
+- Điểm AI được đưa vào báo cáo dưới `news_intelligence` và gắn với BTC/ETH/SOL.
 - **Điểm này chưa được dùng để thay đổi BUY/SELL/HOLD, sizing, điều kiện chốt lời hoặc bất kỳ lệnh nào trong Rust.** Đây là lớp bối cảnh nghiên cứu để bạn kiểm tra trước; không có cơ chế tự động thực thi lệnh.
 - ChatGPT bản web không chạy nền 24/7. Quy trình này cần người dùng tạo prompt, dán vào AI và nhập kết quả. Tự động hóa thực sự cần một nhà cung cấp AI/API, lịch chạy máy chủ và cơ chế kiểm soát chi phí riêng.
 - Không AI nào có thể đảm bảo không bỏ sót mọi tin tức. Hệ thống ghi nhận phạm vi, nguồn và dữ liệu không truy cập được để tránh tạo cảm giác bao phủ tuyệt đối.
 
 ### Kiểm thử mô-đun tin tức
 
-\`\`\`powershell
+```powershell
 python -m pytest tests/test_news_intelligence.py -q
-\`\`\`
+```
 
 
 ## Telegram Bot — nhận báo cáo Quant qua Telegram
 
-Bot dùng Telegram Bot API ở chế độ long polling và chỉ sử dụng thư viện \`httpx\` đã có trong dự án. Bot có thể chạy trên máy Windows khi bạn mở PowerShell, hoặc chạy như một worker process trên máy chủ luôn bật.
+Bot dùng Telegram Bot API ở chế độ long polling và chỉ sử dụng thư viện `httpx` đã có trong dự án. Bot có thể chạy trên máy Windows khi bạn mở PowerShell, hoặc chạy như một worker process trên máy chủ luôn bật.
 
 ### Các lệnh
 
 | Lệnh | Kết quả |
 |---|---|
-| \`/start\` hoặc \`/help\` | Hướng dẫn sử dụng |
-| \`/report\` | Lấy nến Spot đã đóng từ OKX, chạy lõi Rust và gửi báo cáo BTC/ETH/SOL |
-| \`/news\` | Tạo prompt nghiên cứu tin tức theo mốc đánh giá trước để bạn dán vào ChatGPT web |
-| \`/score\` | Xem điểm AI BTC/ETH/SOL đã nhập gần nhất |
-| \`/status\` | Kiểm tra cấu hình, mốc cập nhật và lịch sử điểm AI |
-| \`/import\` | Hướng dẫn nhập điểm |
-| \`/whoami\` | Hiển thị Telegram ID của chính tài khoản đang nhắn tin |
+| `/start`, `/help` | Hướng dẫn và danh sách lệnh |
+| `/whoami` | Hiển thị Telegram user ID để đưa vào whitelist |
+| `/report` | Báo cáo Quant BTC/ETH/SOL từ nến Spot OKX |
+| `/brain BTC CASH [AVG_ENTRY QTY DCA_BUDGET]` | Phân tích Grid / Darvas / DCA / Quant cho một tài sản |
+| `/dca ASSET AVG_ENTRY QTY BUDGET` | Lập kế hoạch DCA nhiều tầng |
+| `/forecast [ASSET|ALL] [SIMULATIONS]` | Chạy forecast xác suất; ví dụ `/forecast ALL 6000` |
+| `/ai-prompts` | Tạo prompt riêng cho ChatGPT, DeepSeek và Gemini |
+| `/ai-forecast` | Xem dự báo AI đã nhập và mức độ bất đồng |
+| `/ai-import` | Hướng dẫn gửi JSON dự báo AI vào bot |
+| `/forecast-score` | Chấm các dự báo đã đến hạn bằng dữ liệu OKX / Brier score |
+| `/news` | Tạo prompt cập nhật tin tức BTC/ETH/SOL để dán vào ChatGPT web |
+| `/score` | Xem điểm tin tức AI đã nhập gần nhất |
+| `/status` | Kiểm tra trạng thái bot và dữ liệu tin tức |
+| `/import` | Hướng dẫn nhập khối điểm tin tức AI |
+| `/portfolio`, `/balances` | Xem sổ USDT/BTC/ETH/SOL |
+| `/p2p` | Bắt đầu ghi nhận khoản nạp USDT bằng P2P |
+| `/editbalances` | Đối soát số dư và giá vốn theo số liệu thực tế trên OKX |
+| `/recommend` | Phân tích và phân bổ ngân sách nghiên cứu BTC/ETH/SOL |
+| `/learning` | Kiểm tra ngay trạng thái giám sát và học tăng cường DQN |
+| `/cancel` | Hủy quy trình nhập liệu đang thực hiện |
 
-Bạn cũng có thể gửi trực tiếp khối máy đọc gồm \`BTC=...\`, \`ETH=...\`, \`SOL=...\` trong một tin nhắn. Bot xác thực, lưu lịch sử điểm và trả lại kết quả. Tin nhắn dài được chia thành các phần nhỏ hơn giới hạn Telegram.
+Bạn cũng có thể gửi trực tiếp khối máy đọc gồm `BTC=...`, `ETH=...`, `SOL=...` trong một tin nhắn. Bot xác thực, lưu lịch sử điểm và trả lại kết quả. Tin nhắn dài được chia thành các phần nhỏ hơn giới hạn Telegram.
 
 ### Tạo bot Telegram
 
-1. Mở Telegram, tìm tài khoản chính thức \`@BotFather\`.
-2. Gửi \`/newbot\`, làm theo hướng dẫn và lưu token BotFather cung cấp. Không gửi token vào GitHub, nhóm chat hoặc cuộc trò chuyện công khai.
+1. Mở Telegram, tìm tài khoản chính thức `@BotFather`.
+2. Gửi `/newbot`, làm theo hướng dẫn và lưu token BotFather cung cấp. Không gửi token vào GitHub, nhóm chat hoặc cuộc trò chuyện công khai.
 3. Mở cuộc trò chuyện với bot mới tạo và bấm Start.
 
 ### Chạy trên Windows PowerShell
 
 Trong thư mục dự án, kích hoạt môi trường ảo đã cài Quant Engine:
 
-\`\`\`powershell
+```powershell
 cd C:\Users\<TEN_NGUOI_DUNG>\Trading_dinh_luong
 .\.venv\Scripts\Activate.ps1
-\`\`\`
+```
 
 Đặt token vào biến môi trường của cửa sổ PowerShell hiện tại (thay giá trị minh họa bằng token BotFather):
 
-\`\`\`powershell
+```powershell
 $env:TELEGRAM_BOT_TOKEN = "TOKEN_CUA_BAN"
 $env:TELEGRAM_ALLOWED_USER_IDS = ""
 python -m quant_okx.telegram_bot
-\`\`\`
+```
 
-Mở Telegram và gửi \`/whoami\`. Bot trả về ID số của chính tài khoản đó. Dừng bot bằng \`Ctrl+C\`, sau đó cấu hình ID vừa nhận:
+Mở Telegram và gửi `/whoami`. Bot trả về ID số của chính tài khoản đó. Dừng bot bằng `Ctrl+C`, sau đó cấu hình ID vừa nhận:
 
-\`\`\`powershell
+```powershell
 $env:TELEGRAM_ALLOWED_USER_IDS = "123456789"
 python -m quant_okx.telegram_bot
-\`\`\`
+```
 
-Thay \`123456789\` bằng ID thật. Từ thời điểm này, chỉ các ID trong danh sách mới có thể dùng các chức năng. Có thể khai báo nhiều ID, phân cách bằng dấu phẩy.
+Thay `123456789` bằng ID thật. Từ thời điểm này, chỉ các ID trong danh sách mới có thể dùng các chức năng. Có thể khai báo nhiều ID, phân cách bằng dấu phẩy.
 
 ### Luồng nghiên cứu tin tức qua Telegram
 
-1. Gửi \`/news\`; bot trả prompt.
+1. Gửi `/news`; bot trả prompt.
 2. Sao chép prompt sang ChatGPT bản web có tìm kiếm Internet.
 3. Khi ChatGPT hoàn tất, sao chép **khối máy đọc cuối báo cáo** và gửi lại bot trong một tin nhắn.
 4. Bot xác thực và lưu điểm BTC/ETH/SOL.
-5. Gửi \`/score\` để xem điểm hoặc \`/report\` để xem kết hợp với báo cáo định lượng.
+5. Gửi `/score` để xem điểm hoặc `/report` để xem kết hợp với báo cáo định lượng.
 
 Đây vẫn là quy trình ChatGPT web có thao tác thủ công; Telegram bot không tự điều khiển phiên đăng nhập ChatGPT web hoặc tự nghiên cứu tin tức khi bạn không gửi prompt.
 
 ### Chạy bot tự động 24/7
 
-Để nhận lệnh khi máy tính cá nhân đã tắt, phải chạy tiến trình \`python -m quant_okx.telegram_bot\` trên máy chủ/worker luôn hoạt động. Tạo các biến môi trường bí mật trên nền tảng lưu trữ:
+Để nhận lệnh khi máy tính cá nhân đã tắt, phải chạy tiến trình `python -m quant_okx.telegram_bot` trên máy chủ/worker luôn hoạt động. Tạo các biến môi trường bí mật trên nền tảng lưu trữ:
 
-- \`TELEGRAM_BOT_TOKEN\`
-- \`TELEGRAM_ALLOWED_USER_IDS\`
-- \`TELEGRAM_BAR\` (mặc định \`4H\`)
-- \`TELEGRAM_CANDLE_LIMIT\` (mặc định \`300\`)
+- `TELEGRAM_BOT_TOKEN`
+- `TELEGRAM_ALLOWED_USER_IDS`
+- `TELEGRAM_BAR` (mặc định `4H`)
+- `TELEGRAM_CANDLE_LIMIT` (mặc định `300`)
 
 Lệnh worker:
 
-\`\`\`text
+```text
 python -m quant_okx.telegram_bot
-\`\`\`
+```
 
-Tệp \`Procfile\` khai báo worker process cho nền tảng hỗ trợ Procfile. Khi triển khai trên Railway, liên kết repository này và thiết lập biến trong phần Variables của service. Không bật đồng thời một bản polling khác với cùng token; Telegram quy định getUpdates và webhook loại trừ nhau, và chỉ nên có một tiến trình polling cho cùng token.
+Tệp `Procfile` khai báo worker process cho nền tảng hỗ trợ Procfile. Khi triển khai trên Railway, liên kết repository này và thiết lập biến trong phần Variables của service. Không bật đồng thời một bản polling khác với cùng token; Telegram quy định getUpdates và webhook loại trừ nhau, và chỉ nên có một tiến trình polling cho cùng token.
 
 ### Ranh giới an toàn
 
 - Bot chỉ sử dụng OKX public market data, không cần OKX API key.
 - Bot không gửi lệnh mua/bán, không lưu API key giao dịch và không chuyển tiền.
-- \`/report\` là phân tích/backtest từ dữ liệu lịch sử, không phải trạng thái lệnh đang mở trên tài khoản OKX.
+- `/report` là phân tích/backtest từ dữ liệu lịch sử, không phải trạng thái lệnh đang mở trên tài khoản OKX.
 - Điểm AI là bối cảnh nghiên cứu; không điều khiển BUY/SELL/HOLD hoặc sizing trong Rust.
 - Token Telegram phải được giữ kín. Whitelist user ID giúp ngăn tài khoản khác điều khiển bot.
 
@@ -412,17 +472,17 @@ DCA được tính bởi Rust core và dùng dữ liệu nến Spot đã đóng 
 
 Cú pháp:
 
-\`\`\`text
+```text
 /dca BTC GIÁ_VỐN_BÌNH_QUÂN SỐ_LƯỢNG_ĐANG_NẮM NGÂN_SÁCH_DCA_USDT
-\`\`\`
+```
 
 Ví dụ minh họa:
 
-\`\`\`text
+```text
 /dca BTC 95000 0.002 150
 /dca ETH 3200 0.5 200
 /dca SOL 180 3 120
-\`\`\`
+```
 
 Ý nghĩa tham số:
 - Tài sản: chỉ BTC, ETH hoặc SOL.
@@ -430,7 +490,7 @@ Ví dụ minh họa:
 - Số lượng đang nắm giữ: số BTC/ETH/SOL thực tế.
 - Ngân sách DCA: tổng USDT tối đa bạn dự định dùng thêm cho riêng kế hoạch này.
 
-Bot tự lấy tối đa 300 nến đã đóng theo khung cấu hình \`TELEGRAM_BAR\` (mặc định 4H), sau đó gửi dữ liệu sang Rust.
+Bot tự lấy tối đa 300 nến đã đóng theo khung cấu hình `TELEGRAM_BAR` (mặc định 4H), sau đó gửi dữ liệu sang Rust.
 
 ### Cách Rust tạo các tầng mua
 
@@ -444,18 +504,18 @@ Bot tự lấy tối đa 300 nến đã đóng theo khung cấu hình \`TELEGRAM
 ### Cổng kiểm soát rủi ro
 
 Kế hoạch có thể được gắn trạng thái chờ:
-- \`WAIT_FOR_TREND_STABILIZATION\`: giá nằm dưới EMA50 và EMA20 thấp hơn EMA50.
-- \`WAIT_FOR_VOLATILITY_COOLDOWN\`: ATR14 lớn hơn hoặc bằng 6% giá.
-- \`WAIT_FOR_RSI_RECOVERY\`: RSI14 không quá 25.
-- \`MANUAL_REVIEW_ONLY\`: không kích hoạt các cổng chờ trên, nhưng vẫn cần người dùng tự kiểm tra trước khi hành động.
+- `WAIT_FOR_TREND_STABILIZATION`: giá nằm dưới EMA50 và EMA20 thấp hơn EMA50.
+- `WAIT_FOR_VOLATILITY_COOLDOWN`: ATR14 lớn hơn hoặc bằng 6% giá.
+- `WAIT_FOR_RSI_RECOVERY`: RSI14 không quá 25.
+- `MANUAL_REVIEW_ONLY`: không kích hoạt các cổng chờ trên, nhưng vẫn cần người dùng tự kiểm tra trước khi hành động.
 
-Ngay cả khi trạng thái là \`MANUAL_REVIEW_ONLY\`, các mức giá vẫn chỉ là đề xuất để xem xét, không phải xác nhận mua.
+Ngay cả khi trạng thái là `MANUAL_REVIEW_ONLY`, các mức giá vẫn chỉ là đề xuất để xem xét, không phải xác nhận mua.
 
 ### Giới hạn quan trọng
 
 - Số lượng và giá vốn hiện tại do người dùng nhập; bot chưa đọc vị thế riêng tư từ tài khoản OKX.
 - DCA planner chưa gửi lệnh, không có OKX API key và không thể biết trước lệnh limit có được khớp hay không.
-- Kích thước lượng mua chỉ là ước tính. Trước khi đặt lệnh thật cần truy vấn \`tickSz\`, \`lotSz\`, \`minSz\`, giới hạn lệnh, phí tài khoản và thanh khoản thực tế. Hiện chưa làm tròn lượng mua theo metadata từng instrument.
+- Kích thước lượng mua chỉ là ước tính. Trước khi đặt lệnh thật cần truy vấn `tickSz`, `lotSz`, `minSz`, giới hạn lệnh, phí tài khoản và thanh khoản thực tế. Hiện chưa làm tròn lượng mua theo metadata từng instrument.
 - DCA làm giảm giá vốn danh nghĩa nếu các lệnh mua thấp hơn giá vốn, nhưng đồng thời tăng vốn phơi nhiễm. Giá tài sản vẫn có thể tiếp tục giảm, và giá vốn bình quân thấp hơn không đảm bảo vị thế có lãi.
 - Không coi việc không bán lỗ là một lớp bảo vệ vốn; vị thế có thể bị khóa vốn và lỗ chưa thực hiện có thể tăng mạnh.
 
@@ -464,7 +524,7 @@ Ngay cả khi trạng thái là \`MANUAL_REVIEW_ONLY\`, các mức giá vẫn ch
 
 ## Rust Multi-Factor Quant Brain — mô hình định lượng đa yếu tố
 
-Phiên bản mô hình: \`multi_factor_v1\`. Toàn bộ phép tính chỉ báo, chấm điểm, nhận diện chế độ thị trường, cổng tín hiệu và điều chỉnh sizing trong backtest được thực thi trong native Rust qua PyO3. Python chỉ lấy dữ liệu OKX, cấu hình và trình bày báo cáo.
+Phiên bản mô hình: `multi_factor_v1`. Toàn bộ phép tính chỉ báo, chấm điểm, nhận diện chế độ thị trường, cổng tín hiệu và điều chỉnh sizing trong backtest được thực thi trong native Rust qua PyO3. Python chỉ lấy dữ liệu OKX, cấu hình và trình bày báo cáo.
 
 ### Các nhóm tín hiệu được tính trong Rust
 
@@ -482,11 +542,11 @@ Mỗi nhóm được đưa về thang điểm \[-100, +100\]. Điểm tổng h�
 ### Market regime và cổng rủi ro
 
 Mô hình phân loại thị trường thành:
-- \`bull_trend\`: ADX đủ mạnh và +DI14 lớn hơn -DI14.
-- \`bear_trend\`: ADX đủ mạnh và -DI14 lớn hơn +DI14.
-- \`range_or_transition\`: chưa có xu hướng đủ mạnh.
-- \`high_volatility\`: ATR14 từ 6% giá trở lên.
-- \`warming_up_or_range\`: chưa đủ dữ liệu để phân loại xu hướng rõ.
+- `bull_trend`: ADX đủ mạnh và +DI14 lớn hơn -DI14.
+- `bear_trend`: ADX đủ mạnh và -DI14 lớn hơn +DI14.
+- `range_or_transition`: chưa có xu hướng đủ mạnh.
+- `high_volatility`: ATR14 từ 6% giá trở lên.
+- `warming_up_or_range`: chưa đủ dữ liệu để phân loại xu hướng rõ.
 
 Cổng vào lệnh mới:
 - Chặn trong biến động rất cao.
@@ -498,7 +558,7 @@ Tín hiệu SELL khi đang có vị thế vẫn đi qua lớp kiểm tra cuối 
 
 ### Adaptive position sizing
 
-Ngân sách rủi ro cơ sở tiếp tục bị giới hạn bởi \`RISK_PER_TRADE\`. Rust giảm ngân sách thực tế theo:
+Ngân sách rủi ro cơ sở tiếp tục bị giới hạn bởi `RISK_PER_TRADE`. Rust giảm ngân sách thực tế theo:
 - độ tin cậy/độ phủ chỉ báo;
 - mức đồng thuận của điểm mô hình;
 - tỷ lệ ATR/giá;
@@ -508,14 +568,14 @@ Các hệ số chỉ giảm hoặc giữ nguyên mức rủi ro cơ sở; không
 
 ### Dữ liệu chẩn đoán xuất ra
 
-\`signal.quant_model\` có:
-- \`composite_score\`, \`confidence_pct\`, \`regime\`, \`risk_gate\`;
+`signal.quant_model` có:
+- `composite_score`, `confidence_pct`, `regime`, `risk_gate`;
 - điểm sáu nhóm yếu tố;
 - EMA200, MACD histogram, ADX, +DI/-DI;
 - volume ratio và vị trí Bollinger;
 - hành động và lý do của mô hình.
 
-Các trường này xuất hiện trong CLI JSON, object Python \`Signal\` và báo cáo Telegram \`/report\`.
+Các trường này xuất hiện trong CLI JSON, object Python `Signal` và báo cáo Telegram `/report`.
 
 ### Giới hạn và kiểm định cần làm tiếp
 
@@ -540,7 +600,7 @@ Python integration tests kiểm tra schema của điểm mô hình, các trườ
 
 ## Hybrid Strategy Brain — Grid Trading + Darvas + DCA + Quant (Rust)
 
-Phiên bản điều phối: \`hybrid_grid_darvas_dca_quant_v1\`. Bốn chiến lược không chạy độc lập rồi cộng vốn một cách mù quáng. Rust trước tiên xác định regime và cổng rủi ro bằng Quant, sau đó chỉ bật lớp chiến lược phù hợp.
+Phiên bản điều phối: `hybrid_grid_darvas_dca_quant_v1`. Bốn chiến lược không chạy độc lập rồi cộng vốn một cách mù quáng. Rust trước tiên xác định regime và cổng rủi ro bằng Quant, sau đó chỉ bật lớp chiến lược phù hợp.
 
 ### Vai trò của từng lớp
 
@@ -557,7 +617,7 @@ Phiên bản điều phối: \`hybrid_grid_darvas_dca_quant_v1\`. Bốn chiến 
 - Darvas breakout được Quant xác nhận: ưu tiên Darvas, tắt Grid; ngân sách chiến lược chính tối đa 60% hạn mức triển khai.
 - Bull trend nhưng chưa có Darvas breakout: Quant trend-following chỉ được xem xét khi tín hiệu Rust là BUY.
 - Bear trend hoặc high volatility: không đề xuất Grid và không phân bổ ngân sách chiến lược chính; DCA nếu có chỉ là kịch bản chờ qua execution gate.
-- \`max_deploy_pct\` mặc định 50% và không được lớn hơn 75%. Phần tiền mặt còn lại hiển thị riêng là \`unallocated_reserve_usdt\`.
+- `max_deploy_pct` mặc định 50% và không được lớn hơn 75%. Phần tiền mặt còn lại hiển thị riêng là `unallocated_reserve_usdt`.
 - Tổng ngân sách Grid/Darvas/Quant và DCA được giới hạn trong một trần vốn duy nhất. DCA không được phép tự lấy lại phần vốn đã phân bổ cho chiến lược chính.
 
 Các phần trăm trên là giới hạn ngân sách của kế hoạch nghiên cứu, không phải tỷ lệ phân bổ tối ưu đã được backtest chứng minh. Cần kiểm định walk-forward trước khi điều chỉnh.
@@ -566,30 +626,30 @@ Các phần trăm trên là giới hạn ngân sách của kế hoạch nghiên 
 
 Lệnh mới:
 
-\`\`\`text
+```text
 /brain BTC CASH
 /brain BTC CASH AVG_ENTRY QTY DCA_BUDGET
-\`\`\`
+```
 
 Ví dụ chỉ đánh giá Grid/Darvas/Quant:
 
-\`\`\`text
+```text
 /brain BTC 500
-\`\`\`
+```
 
 Ví dụ đã nắm giữ BTC và muốn lập thêm tầng DCA:
 
-\`\`\`text
+```text
 /brain BTC 500 95000 0.002 150
-\`\`\`
+```
 
-Thay \`BTC\` bằng \`ETH\` hoặc \`SOL\`. \`CASH\` là số USDT khả dụng mà người dùng tự khai báo, không phải số dư được đọc từ tài khoản OKX. \`AVG_ENTRY\` là giá vốn hiện tại, \`QTY\` là số lượng coin đang nắm và \`DCA_BUDGET\` là số USDT tối đa dự định dành thêm cho DCA.
+Thay `BTC` bằng `ETH` hoặc `SOL`. `CASH` là số USDT khả dụng mà người dùng tự khai báo, không phải số dư được đọc từ tài khoản OKX. `AVG_ENTRY` là giá vốn hiện tại, `QTY` là số lượng coin đang nắm và `DCA_BUDGET` là số USDT tối đa dự định dành thêm cho DCA.
 
-Báo cáo \`/report\` và CLI cũng bổ sung \`portfolio_brain\` để xem chiến lược ưu tiên, trạng thái Grid, Darvas, Quant và khoản dự trữ. Khi không truyền thông tin vị thế thì DCA được để là \`null\`, không tự bịa số lượng đang nắm.
+Báo cáo `/report` và CLI cũng bổ sung `portfolio_brain` để xem chiến lược ưu tiên, trạng thái Grid, Darvas, Quant và khoản dự trữ. Khi không truyền thông tin vị thế thì DCA được để là `null`, không tự bịa số lượng đang nắm.
 
 ### Sử dụng trực tiếp từ Python
 
-\`\`\`python
+```python
 from quant_okx.okx_client import OKXPublicClient
 from quant_okx.config import load_settings
 from quant_okx.portfolio_brain import evaluate_portfolio_brain
@@ -613,32 +673,32 @@ print(plan["quant"]["composite_score"])
 print(plan["darvas"]["status"])
 print(plan["grid"]["buy_rungs"])
 print(plan["dca"]["levels"] if plan["dca"] else None)
-\`\`\`
+```
 
 ### Những gì Rust trả về
 
-- \`quant\`: điểm tổng hợp, confidence, regime, risk gate và các yếu tố cấu thành.
-- \`darvas\`: biên trên/dưới hộp, trạng thái breakout, xác nhận khối lượng, mức vô hiệu và mục tiêu đo lường tham khảo.
-- \`grid\`: các rung mua, rung chốt lời tương ứng, vốn phân bổ và edge ước tính sau phí.
-- \`dca\`: số tầng mua, lượng ước tính, giá vốn giả định sau từng tầng và execution gate.
-- \`capital\`: hạn mức triển khai, ngân sách chiến lược chính, ngân sách DCA được phép, tổng vốn earmark và phần dự trữ.
+- `quant`: điểm tổng hợp, confidence, regime, risk gate và các yếu tố cấu thành.
+- `darvas`: biên trên/dưới hộp, trạng thái breakout, xác nhận khối lượng, mức vô hiệu và mục tiêu đo lường tham khảo.
+- `grid`: các rung mua, rung chốt lời tương ứng, vốn phân bổ và edge ước tính sau phí.
+- `dca`: số tầng mua, lượng ước tính, giá vốn giả định sau từng tầng và execution gate.
+- `capital`: hạn mức triển khai, ngân sách chiến lược chính, ngân sách DCA được phép, tổng vốn earmark và phần dự trữ.
 
 ### Giới hạn quan trọng
 
 - Đây là bộ lập kế hoạch/backtest research, **không đặt lệnh OKX**. Không có API key giao dịch và không biết lệnh thật sẽ được khớp hay không.
 - Grid có rủi ro tích lũy coin khi giá phá đáy vùng; Darvas breakout có thể thất bại; DCA làm tăng mức phơi nhiễm khi thị trường tiếp tục giảm.
 - Grid rung là giá mô phỏng theo OHLCV; chưa mô phỏng hàng đợi limit, partial fill, maker/taker thật, spread, slippage, funding hay order book.
-- Chưa tự làm tròn theo \`tickSz\`, \`lotSz\`, \`minSz\` của từng instrument. Không sao chép các mức giá/lượng này thành lệnh thật khi chưa kiểm tra metadata OKX.
+- Chưa tự làm tròn theo `tickSz`, `lotSz`, `minSz` của từng instrument. Không sao chép các mức giá/lượng này thành lệnh thật khi chưa kiểm tra metadata OKX.
 - Dữ liệu vốn, giá vốn và số lượng hiện tại do người dùng nhập; chưa đồng bộ vị thế riêng tư trên tài khoản.
 - Confidence của Quant chưa phải xác suất thắng đã hiệu chỉnh. Ngưỡng và tỷ trọng là heuristic, chưa chứng minh có alpha.
 - Phải hoàn thành walk-forward, out-of-sample, stress test, mô phỏng phí/slippage, kiểm tra tồn kho Grid và OKX Demo Trading trước khi cân nhắc giao dịch tiền thật.
 
 ### Kiểm thử bổ sung
 
-\`\`\`powershell
+```powershell
 python -m pytest tests/test_portfolio_brain.py -q
 cargo test --manifest-path rust/quant_engine/Cargo.toml
-\`\`\`
+```
 
 
 ## P2P Deposit Ledger, Account Balances & Account-Wide Allocation
@@ -649,26 +709,26 @@ The Telegram bot now keeps a **manual portfolio ledger** for VND-to-USDT P2P dep
 
 | Command / button | Function |
 |---|---|
-| \`/portfolio\` | Open the portfolio menu and current balances |
-| \`💸 Đã nạp USDT bằng P2P\` | Record a completed P2P purchase using VND paid and the VND/USDT rate |
-| \`✏️ Sửa số dư USDT/BTC/ETH/SOL\` | Reconcile the four balances and the three coin average entry prices |
-| \`/balances\` | Show balances and the edit button |
-| \`/recommend\` or \`🧠 Engine đề xuất phân bổ\` | Fetch BTC/ETH/SOL public candles and ask the Rust account allocator for one shared capital plan |
-| \`/cancel\` | Cancel an unfinished input flow |
+| `/portfolio` | Open the portfolio menu and current balances |
+| `💸 Đã nạp USDT bằng P2P` | Record a completed P2P purchase using VND paid and the VND/USDT rate |
+| `✏️ Sửa số dư USDT/BTC/ETH/SOL` | Reconcile the four balances and the three coin average entry prices |
+| `/balances` | Show balances and the edit button |
+| `/recommend` or `🧠 Engine đề xuất phân bổ` | Fetch BTC/ETH/SOL public candles and ask the Rust account allocator for one shared capital plan |
+| `/cancel` | Cancel an unfinished input flow |
 
 ### P2P flow
 
 1. Complete the P2P trade and verify that USDT has arrived in OKX.
-2. Open \`/portfolio\` and press **Đã nạp USDT bằng P2P**.
-3. Enter the total VND transferred from ATM/bank. Use digits without thousand separators, e.g. \`5000000\`.
-4. Enter the VND price for one USDT at the time of the trade, e.g. \`26350\`.
+2. Open `/portfolio` and press **Đã nạp USDT bằng P2P**.
+3. Enter the total VND transferred from ATM/bank. Use digits without thousand separators, e.g. `5000000`.
+4. Enter the VND price for one USDT at the time of the trade, e.g. `26350`.
 5. Review the computed USDT amount and press **Xác nhận đã nhận USDT**.
 
 Formula:
 
-\`\`\`text
+```text
 USDT nhận ước tính = VND đã chuyển / tỷ giá (VND cho 1 USDT)
-\`\`\`
+```
 
 For example, VND 5,000,000 at 25,000 VND/USDT adds an estimated 200 USDT to the ledger. The system also records the timestamp, VND amount and rate, and computes the weighted average VND cost of USDT purchases recorded through this P2P flow.
 
@@ -678,25 +738,25 @@ For example, VND 5,000,000 at 25,000 VND/USDT adds an estimated 200 USDT to the 
 
 Press **Sửa số dư** and send a single message with all seven fields:
 
-\`\`\`text
+```text
 USDT=250 BTC=0.001 BTC_AVG=95000 ETH=0 ETH_AVG=0 SOL=2 SOL_AVG=180
-\`\`\`
+```
 
-- \`USDT\`: currently available USDT, not total lifetime P2P purchases.
-- \`BTC\`, \`ETH\`, \`SOL\`: actual coin quantities currently held.
-- \`BTC_AVG\`, \`ETH_AVG\`, \`SOL_AVG\`: average entry prices in USDT. A held coin must have a positive average entry price. For a coin not held, enter quantity and average price as zero.
+- `USDT`: currently available USDT, not total lifetime P2P purchases.
+- `BTC`, `ETH`, `SOL`: actual coin quantities currently held.
+- `BTC_AVG`, `ETH_AVG`, `SOL_AVG`: average entry prices in USDT. A held coin must have a positive average entry price. For a coin not held, enter quantity and average price as zero.
 
 The edit is a replacement of current balances, not an additional deposit. Each reconciliation is added to an adjustment history so a prior snapshot is retained.
 
 ### Account-wide Rust recommendations
 
-\`/recommend\` uses the balances saved in the portfolio ledger and newly fetched closed OKX candles for BTC-USDT, ETH-USDT and SOL-USDT. Each asset is first evaluated by the hybrid Grid/Darvas/DCA/Quant brain; the final cross-asset budget split is then calculated by a dedicated Rust allocator.
+`/recommend` uses the balances saved in the portfolio ledger and newly fetched closed OKX candles for BTC-USDT, ETH-USDT and SOL-USDT. Each asset is first evaluated by the hybrid Grid/Darvas/DCA/Quant brain; the final cross-asset budget split is then calculated by a dedicated Rust allocator.
 
 Default capital limits:
 - Total deployment ceiling: 50% of the current USDT balance. The Rust API refuses a configured ceiling above 75%.
 - At most 80% of the deployment ceiling is available for the primary Grid/Darvas/Quant plan; the remaining 20% is reserved as a DCA pool.
 - Maximum combined primary + DCA allocation per coin: 25% of the current USDT balance by default.
-- DCA funds are assigned only to an existing holding whose DCA gate is \`MANUAL_REVIEW_ONLY\` and whose market regime is not \`bear_trend\` or \`high_volatility\`.
+- DCA funds are assigned only to an existing holding whose DCA gate is `MANUAL_REVIEW_ONLY` and whose market regime is not `bear_trend` or `high_volatility`.
 - Money not assigned to a plan remains in the displayed USDT reserve. A coin in a blocked market regime receives no new primary allocation.
 
 The response includes each market regime, Quant score, chosen strategy, capital amount, reference entry price, estimated quantity, Grid levels and any DCA levels that passed the DCA planning gate. The entry price is a research reference, not a guaranteed fill price. Coin quantities are estimates before exchange-specific lot-size rounding.
@@ -705,37 +765,37 @@ The response includes each market regime, Quant score, chosen strategy, capital 
 
 The ledger is stored in:
 
-\`\`\`text
+```text
 data/portfolio_state.json
-\`\`\`
+```
 
 The file is ignored by Git and must not be committed: it contains personal balances and transaction history. You may override the path with:
 
-\`\`\`text
+```text
 PORTFOLIO_STORE_PATH=data/portfolio_state.json
-\`\`\`
+```
 
 When deploying the bot to a server, mount a persistent volume at the chosen path and back up the ledger securely. If the host filesystem is ephemeral and is not backed by a persistent volume, the portfolio ledger can be lost on redeploy or restart.
 
 ### Tests
 
-\`\`\`powershell
+```powershell
 python -m pytest tests/test_portfolio_store.py tests/test_account_allocator.py tests/test_telegram_bot.py -q
 cargo test --manifest-path rust/quant_engine/Cargo.toml
-\`\`\`
+```
 
 ### Explicit boundaries
 
 - Telegram does not control the OKX app, read the user's private wallet, or automatically verify P2P completion. The bot trusts the VND amount and rate entered by the user.
 - The balance editor is the manual reconciliation mechanism for actual USDT/BTC/ETH/SOL balances and average entry prices.
 - The allocator uses public OHLCV candles and heuristic strategy scores; it is not a proven optimal portfolio optimizer and does not guarantee returns.
-- No order is placed, canceled or amended at OKX. Before any manual order, verify the live order book, spread, slippage, fees, \`tickSz\`, \`lotSz\` and \`minSz\`.
+- No order is placed, canceled or amended at OKX. Before any manual order, verify the live order book, spread, slippage, fees, `tickSz`, `lotSz` and `minSz`.
 - Grid inventory, false Darvas breakouts, DCA exposure and crypto price gaps can all cause losses. The report is a research plan, not a personal financial recommendation.
 
 
 ## Probability Forecast Engine — Monte Carlo, Wyckoff, Benner, prediction markets and three AIs
 
-Phiên bản 0.6.0 bổ sung lớp dự báo kịch bản. Mục tiêu là tạo phân phối giá, nêu rõ bất định và lưu dự báo để có thể kiểm định; không hứa hẹn 100% chính xác.
+Tính năng forecast được giới thiệu từ giai đoạn phiên bản 0.6.0 và tiếp tục được mở rộng ở các phiên bản sau. Mục tiêu là tạo phân phối giá, nêu rõ bất định và lưu dự báo để có thể kiểm định; không hứa hẹn 100% chính xác.
 
 ### Engine tính xác suất như thế nào?
 
@@ -983,7 +1043,7 @@ Python **0.9.0** / Rust **0.7.0** bổ sung bộ học tăng cường DQN native
 
 Mô hình mới **chỉ** thay thế mô hình hiện tại nếu có tối thiểu 60 episode lịch sử và tối thiểu 10 episode kiểm định, reward trung bình trên holdout ít nhất +0,05%, phân vị reward P05 không thấp hơn -4%, và policy chọn hành động không-block trên ít nhất 5% mẫu kiểm định. Nếu trượt bất kỳ cổng nào, mô hình cũ được giữ nguyên. Đây là cổng nghiên cứu thử nghiệm, chưa chứng minh lợi nhuận thực tế.
 
-Khi được promote, checkpoint đã làm sạch (chỉ chứa trọng số neural network, phiên bản và thống kê kiểm định) được lưu cục bộ ở `data/reinforcement_model.json`. Trạng thái sự kiện cục bộ lưu ở `data/reinforcement_learning_state.json`. Cả hai đã được `.gitignore` để không đưa số dư, giá vốn, số lượng hoặc lịch sử vị thế riêng tư vào Git.
+Khi được promote, checkpoint đã làm sạch (chỉ chứa trọng số neural network, phiên bản và thống kê kiểm định) được lưu cục bộ ở `data/reinforcement_model.json`. Trạng thái sự kiện cục bộ lưu ở `data/reinforcement_learning_state.json`. Cả hai đã được `.gitignore` để không đưa số dư, giá vốn, số lượng hoặc lịch sử vị thế riêng tư vào Git. Repository không cần có sẵn `models/reinforcement/active.json`: file này chỉ được tạo/cập nhật sau khi một lần huấn luyện vượt toàn bộ cổng kiểm định và publisher GitHub hoạt động thành công.
 
 #### Tự động xuất bản checkpoint lên GitHub
 

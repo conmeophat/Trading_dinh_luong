@@ -209,3 +209,16 @@ def test_github_publisher_creates_only_the_configured_model_artifact(monkeypatch
     assert result == "GITHUB_MODEL_PUBLISHED"
     assert fake_client.put_url.endswith("/contents/models/reinforcement/active.json")
     assert fake_client.put_payload["message"].endswith("3")
+
+
+
+def test_invalid_local_dqn_checkpoint_fails_closed(tmp_path):
+    model_path = tmp_path / "reinforcement_model.json"
+    model_path.write_text("{not-valid-json", encoding="utf-8")
+    result = rl.infer_active_policy(
+        market_frame(100),
+        model_path=model_path,
+        position_net_return_pct=None,
+    )
+    assert result["status"] == "INVALID_MODEL_FAIL_CLOSED"
+    assert result["action"] == "BLOCK_NEW_ENTRY"

@@ -937,7 +937,7 @@ Sideway/high-volatility là nhãn từ OHLCV và chỉ báo; không phải dự 
 - Báo cáo hiển thị thời điểm nến đầu/cuối, số nến, chế độ lịch sử và cờ đã chạm hết dữ liệu hay safety cap.
 - Tất cả timestamp gửi vào Rust backtest được chuyển về `Asia/Ho_Chi_Minh` UTC+7 trước khi nhóm PNL theo ngày/tuần. Timestamp gốc API vẫn được chuẩn hóa UTC trong khâu nhận dữ liệu.
 
-### 9. Bộ lọc xác suất scalp 1 ngày sau phí
+### 6. Bộ lọc xác suất scalp 1 ngày sau phí
 
 Báo cáo forecast có thêm `scalp_gate`, tách biệt với xác suất giá tăng thông thường. Bộ lọc lấy kết quả mô phỏng 1 ngày và giả định phí hai chiều theo `OKX_FEE_RATE`:
 - `probability_net_gain_at_least_1_5pct_after_fees`: tần suất mô phỏng có PNL cuối horizon đạt ít nhất +1,5% sau phí vào/ra.
@@ -948,12 +948,12 @@ Báo cáo forecast có thêm `scalp_gate`, tách biệt với xác suất giá t
 
 Giới hạn quan trọng: xác suất này là xác suất giá cuối horizon sau phí, **không phải** xác suất giá chạm take-profit +1,5% trước khi chạm stop-loss trong ngày. Nó không mô phỏng đầy đủ đường đi trong ngày, order book, spread, slippage, tick/lot rounding hay thời gian khớp. Tần suất mô phỏng chưa được hiệu chuẩn ngoài mẫu; ngưỡng 70% là bộ lọc thử nghiệm, không phải ngưỡng đã chứng minh sinh lời.
 
-### 10. Phạm vi mục tiêu tuần
+### 7. Phạm vi mục tiêu tuần
 
 Mục tiêu tuần >20% trong backtest hiện là scorecard mark-to-market **theo từng tài sản / từng báo cáo backtest**, chưa phải một chỉ số PNL hợp nhất toàn tài khoản BTC+ETH+SOL sau nạp/rút, phí chuyển đổi và thay đổi vốn. Không suy diễn rằng đạt mục tiêu trên một tài sản đồng nghĩa tài khoản tổng đạt 20%.
 
 
-### 12. Xác nhận đa khung ngắn hạn 30S / 5M / 15M
+### 8. Xác nhận đa khung ngắn hạn 30S / 5M / 15M
 
 Các khung chính của mô hình xác suất vẫn là **1H, 4H, 1D**. Mỗi lần chạy forecast, engine tự tải thêm ba khung xác nhận ngắn hạn để kiểm tra thời điểm vào lệnh/scalp:
 
@@ -970,7 +970,7 @@ Bộ xác nhận chạy từng tập nến qua Rust Quant. Điểm tổng là tr
 Các trọng số và ngưỡng trên là quy tắc xác nhận thử nghiệm, không phải xác suất thắng đã hiệu chuẩn. 30S là khung nhiễu cao, chỉ có vai trò phụ; không được dùng riêng để đảo ngược xu hướng chính 1H/4H/1D. Việc lấy đủ dữ liệu 1s tốn nhiều request hơn so với khung nến phút; nếu OKX không trả đủ dữ liệu, engine không tự tạo nến giả mà đánh dấu khung đó không khả dụng.
 
 
-### 13. Học tăng cường DQN tự động khi vị thế lỗ ròng từ 10%
+### 9. Học tăng cường DQN tự động khi vị thế lỗ ròng từ 10%
 
 Python **0.9.0** / Rust **0.7.0** bổ sung bộ học tăng cường DQN native Rust (mạng neural 8 → 12 → 3, ReLU, experience replay, target network và Q-learning). Đây là bộ lọc khuyến nghị cho **cơ hội mua mới**; không phải bot tự giao dịch.
 

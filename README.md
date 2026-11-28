@@ -226,38 +226,48 @@ Halving calendar và event study là lớp nghiên cứu Python; nó chưa đư�
 
 ## Cấu hình
 
-Ứng dụng tự đọc tệp `.env` tại thư mục dự án thông qua `python-dotenv`. Biến môi trường của hệ điều hành vẫn được ưu tiên hơn giá trị trong `.env`. Bắt đầu bằng cách sao chép `.env.example`; chỉ điền token khi thực sự dùng Telegram hoặc bật xuất bản checkpoint DQN.
+Ứng dụng tự nạp file `.env` thông qua `python-dotenv`. Tạo file từ mẫu `.env.example`; file thật `.env` đã được Git ignore. Trên máy chủ, đặt các giá trị trong Secrets/Variables thay vì commit file bí mật.
 
-Tệp `.env.example` chứa mẫu biến môi trường. Tạo `.env` cục bộ một lần:
+| Biến | Công dụng |
+|---|---|
+| `OKX_BASE_URL` | OKX public REST endpoint |
+| `OKX_INSTRUMENTS` | Danh sách cặp BTC/ETH/SOL được phép |
+| `OKX_BAR` | Khung nến chính: `1H`, `4H` hoặc `1D` |
+| `OKX_FEE_RATE` | Phí giả định mỗi chiều; thay bằng fee tier thực tế |
+| `INITIAL_CASH` | Vốn backtest USDT |
+| `RISK_PER_TRADE` | Ngân sách sizing, không phải stop-loss |
+| `MAX_ALLOCATION` | Giới hạn vốn vị thế trong backtest |
+| `ATR_SIZING_MULTIPLE` | Hệ số ATR dùng khi sizing |
+| `MIN_NET_PROFIT_PCT` | SELL gate; không được thấp hơn 1,5 |
+| `DAILY_RETURN_TARGET_PCT` | Benchmark PnL ngày |
+| `DAILY_RETURN_TARGET_STEP_PCT` | Mức tăng benchmark sau ngày không đạt |
+| `WEEKLY_RETURN_TARGET_PCT` | Benchmark PnL tuần |
+| `ASSUMED_ADDITIONAL_LATENCY_MS` | Giả định báo cáo; không mô phỏng latency khớp thật |
+| `HALVING_BLOCK_HEIGHT_URL` | Endpoint public block height |
+| `TELEGRAM_BOT_TOKEN` | Token BotFather |
+| `TELEGRAM_ALLOWED_USER_IDS` | Telegram user ID được phép dùng bot, phân cách bằng dấu phẩy |
+| `TELEGRAM_BAR` | Khung dữ liệu Telegram bot |
+| `TELEGRAM_CANDLE_LIMIT` | Số nến mặc định của bot |
+| `NEWS_STORE_PATH` | File lịch sử điểm tin tức |
+| `NEWS_MAX_AGE_HOURS` | Tuổi tối đa của điểm news |
+| `PORTFOLIO_STORE_PATH` | File sổ danh mục cục bộ |
+| `AI_FORECAST_STORE_PATH` | File lịch sử forecast AI |
+| `FORECAST_PREDICTIONS_STORE_PATH` | File forecast do engine phát hành |
+| `FORECAST_OUTCOMES_STORE_PATH` | File kết quả forecast đã đến hạn |
+| `GITHUB_TOKEN` | Token xuất bản DQN checkpoint đã kiểm định |
+| `GITHUB_REPOSITORY` | Repository đích cho checkpoint |
+| `RL_GITHUB_MODEL_PATH` | Đường dẫn checkpoint trên GitHub |
+| `LOG_LEVEL` | Mức log Telegram bot, mặc định `INFO` |
+
+Không cần OKX API key cho public market data. Không tạo API key có quyền trade/withdraw cho các chức năng hiện có.
+
+Ví dụ tạo file cấu hình:
 
 ```powershell
 Copy-Item .env.example .env
 notepad .env
 ```
 
-Điền các giá trị phù hợp, đặc biệt là `TELEGRAM_BOT_TOKEN` và `TELEGRAM_ALLOWED_USER_IDS` nếu dùng Telegram. Package tự nạp `.env` bằng `python-dotenv` khi khởi động. Không commit `.env`, token Telegram, GitHub token hoặc dữ liệu danh mục riêng tư lên repository.
-
-Nếu chạy trên máy chủ, đặt các giá trị tương ứng trong phần Secrets/Variables của nền tảng triển khai thay vì tạo tệp `.env` trên GitHub.
-
-- `OKX_BASE_URL`: mặc định `https://www.okx.com`.
-- `OKX_INSTRUMENTS`: `BTC-USDT,ETH-USDT,SOL-USDT`.
-- `OKX_BAR`: `1H`, `4H`, `1D`.
-- `OKX_FEE_RATE`: giả định phí mỗi chiều; phải thay bằng phí tài khoản OKX thật.
-- `INITIAL_CASH`: vốn backtest USDT.
-- `RISK_PER_TRADE`: ngân sách sizing theo độ biến động; đây không phải mức lỗ tối đa vì chiến lược không có stop-loss bán.
-- `MAX_ALLOCATION`: tỷ lệ vốn tối đa cho một vị thế.
-- `ATR_SIZING_MULTIPLE`: hệ số ATR dùng để sizing, không dùng làm stop-loss.
-- `MIN_NET_PROFIT_PCT`: mặc định 1.5; không cho thấp hơn 1.5.
-- `DAILY_RETURN_TARGET_PCT`: mặc định 1.5; là benchmark đo lường.
-
-Ví dụ:
-
-```powershell
-$env:MIN_NET_PROFIT_PCT = "1.5"
-$env:DAILY_RETURN_TARGET_PCT = "1.5"
-$env:OKX_FEE_RATE = "0.001"
-python -m quant_okx.cli --bar 4H --limit 300
-```
 
 ## CI và kiểm thử
 
@@ -356,28 +366,28 @@ Bot dùng Telegram Bot API ở chế độ long polling và chỉ sử dụng th
 
 ### Các lệnh
 
-| Lệnh | Kết quả |
+| Lệnh | Chức năng |
 |---|---|
-| `/start`, `/help` | Hướng dẫn và danh sách lệnh |
-| `/whoami` | Hiển thị Telegram user ID để đưa vào whitelist |
-| `/report` | Báo cáo Quant BTC/ETH/SOL từ nến Spot OKX |
-| `/brain BTC CASH [AVG_ENTRY QTY DCA_BUDGET]` | Phân tích Grid / Darvas / DCA / Quant cho một tài sản |
-| `/dca ASSET AVG_ENTRY QTY BUDGET` | Lập kế hoạch DCA nhiều tầng |
-| `/forecast [ASSET_OR_ALL] [SIMULATIONS]` | Chạy forecast xác suất; ví dụ `/forecast ALL 6000` |
-| `/ai-prompts` | Tạo prompt riêng cho ChatGPT, DeepSeek và Gemini |
-| `/ai-forecast` | Xem dự báo AI đã nhập và mức độ bất đồng |
-| `/ai-import` | Hướng dẫn gửi JSON dự báo AI vào bot |
-| `/forecast-score` | Chấm các dự báo đã đến hạn bằng dữ liệu OKX / Brier score |
-| `/news` | Tạo prompt cập nhật tin tức BTC/ETH/SOL để dán vào ChatGPT web |
-| `/score` | Xem điểm tin tức AI đã nhập gần nhất |
-| `/status` | Kiểm tra trạng thái bot và dữ liệu tin tức |
-| `/import` | Hướng dẫn nhập khối điểm tin tức AI |
-| `/portfolio`, `/balances` | Xem sổ USDT/BTC/ETH/SOL |
-| `/p2p` | Bắt đầu ghi nhận khoản nạp USDT bằng P2P |
-| `/editbalances` | Đối soát số dư và giá vốn theo số liệu thực tế trên OKX |
-| `/recommend` | Phân tích và phân bổ ngân sách nghiên cứu BTC/ETH/SOL |
-| `/learning` | Kiểm tra ngay trạng thái giám sát và học tăng cường DQN |
-| `/cancel` | Hủy quy trình nhập liệu đang thực hiện |
+| `/start`, `/help` | Hướng dẫn |
+| `/whoami` | Lấy Telegram user ID |
+| `/report` | Báo cáo Quant BTC/ETH/SOL |
+| `/brain BTC CASH [AVG_ENTRY QTY DCA_BUDGET]` | Kế hoạch Hybrid Brain |
+| `/dca BTC AVG_ENTRY QTY BUDGET` | Kế hoạch DCA |
+| `/forecast [BTC/ETH/SOL/ALL] [SIMULATIONS]`, `/probability` | Forecast xác suất |
+| `/ai-prompts`, `/forecast-prompts` | Tạo ba prompt AI forecast |
+| `/ai-forecast`, `/ai-score` | Xem forecast AI đã nhập |
+| `/ai-import` | Hướng dẫn nhập JSON forecast AI |
+| `/forecast-score`, `/forecast-scorecard` | Chấm forecast đã đến hạn |
+| `/news`, `/prompt` | Tạo prompt nghiên cứu tin tức |
+| `/score` | Xem điểm tin tức AI |
+| `/import` | Hướng dẫn nhập điểm tin tức AI |
+| `/status` | Trạng thái bot và dữ liệu |
+| `/portfolio`, `/balances` | Xem sổ số dư |
+| `/p2p` | Ghi khoản mua USDT qua P2P |
+| `/editbalances` | Đối soát số dư |
+| `/recommend` | Kế hoạch phân bổ vốn BTC/ETH/SOL |
+| `/learning` | Kiểm tra DQN và chạy kiểm tra học ngay |
+| `/cancel` | Huỷ quy trình nhập liệu |
 
 Bạn cũng có thể gửi trực tiếp khối máy đọc gồm `BTC=...`, `ETH=...`, `SOL=...` trong một tin nhắn. Bot xác thực, lưu lịch sử điểm và trả lại kết quả. Tin nhắn dài được chia thành các phần nhỏ hơn giới hạn Telegram.
 
@@ -864,7 +874,7 @@ Các dự báo chưa tới ngày mục tiêu vẫn pending. Nếu dữ liệu l�
 Chú ý: cần tích lũy nhiều dự báo độc lập qua nhiều chế độ thị trường mới có thể đánh giá đáng tin. Một vài kết quả đúng không chứng minh độ chính xác 100%, và Brier thấp trong quá khứ không bảo đảm tương lai.
 
 
-## PnL Guard + Daily Escalation + Weekly Scorecard — v0.7.0
+## PnL Guard + Daily Escalation + Weekly Scorecard
 
 ### 1. Cổng SELL bắt buộc
 
@@ -980,9 +990,9 @@ Giới hạn quan trọng: xác suất này là xác suất giá cuối horizon 
 Mục tiêu tuần >20% trong backtest hiện là scorecard mark-to-market **theo từng tài sản / từng báo cáo backtest**, chưa phải một chỉ số PNL hợp nhất toàn tài khoản BTC+ETH+SOL sau nạp/rút, phí chuyển đổi và thay đổi vốn. Không suy diễn rằng đạt mục tiêu trên một tài sản đồng nghĩa tài khoản tổng đạt 20%.
 
 
-### 11. Rust Probability Engine v2
+### 11. Rust Probability Engine hiện tại
 
-Từ phiên bản Python **0.8.1** / Rust **0.6.0**, toàn bộ mô phỏng Monte Carlo trong forecast được thực thi bởi extension native Rust (`probability_forecast_json`); Python chỉ làm sạch nến, tạo chuỗi log-return, truyền cấu hình và định dạng báo cáo. Nếu extension Rust không có hoặc lỗi, forecast dừng với lỗi rõ ràng, không âm thầm quay lại mô phỏng NumPy.
+Toàn bộ mô phỏng Monte Carlo trong forecast hiện được thực thi bởi extension native Rust (`probability_forecast_json`); Python làm sạch nến, tạo chuỗi log-return, truyền cấu hình và định dạng báo cáo. Nếu extension Rust không có hoặc lỗi, forecast dừng với lỗi rõ ràng, không âm thầm quay lại mô phỏng NumPy.
 
 Lõi Rust hiện có:
 - **50% Circular Block Bootstrap** để giữ một phần cấu trúc phụ thuộc theo cụm của suất sinh lợi lịch sử.

@@ -12,9 +12,11 @@ Các khung xác nhận 30S/5M/15M tiếp tục do mô-đun multi-timeframe hiệ
 2. Nếu chưa xuất hiện nến mới, worker chỉ cập nhật heartbeat rồi chờ; không lặp lại hàng nghìn mô phỏng trên cùng một nến.
 3. Khi phát hiện nến mới, worker tải lịch sử đã đóng, xác thực OHLCV và chạy probability engine.
 4. Worker tóm tắt hướng kịch bản, xác suất tăng thô, lợi suất mô phỏng sau phí, Expected Shortfall, drawdown P95, regime và risk gate.
-5. Kết quả được ghi vào data/continuous_engine_state.json (trạng thái mới nhất) và data/continuous_engine_history.jsonl (lịch sử). Dự báo cũng tiếp tục được ghi vào forecast tracking hiện có để chấm Brier khi horizon đáo hạn.
-6. Lỗi API/dữ liệu/model được ghi lại; cursor không tiến lên khi forecast thất bại. Worker thử lại với exponential backoff tối đa 5 phút.
-7. Khi tiến trình khởi động lại, cursor đã lưu ngăn forecast lại các nến cũ. Process lock ngăn hai worker cùng ghi một state.
+5. Kết quả được ghi vào data/continuous_engine_state.json (trạng thái mới nhất) và data/continuous_engine_history.jsonl (lịch sử). Mỗi dự báo cũng lưu phiên bản thuật toán, xác suất và các quantile giá để chấm điểm sau hạn.
+6. Mỗi 15 phút (mặc định), worker tự gọi bộ chấm dự báo đã đáo hạn; không cần chạy /forecast-score. Kết quả Brier, calibration, MAE/RMSE giá trung vị và độ phủ dải P05–P95 được ghi trong state snapshot.
+7. Feed freshness được kiểm tra kể cả khi cursor không đổi. Nếu nến mới nhất quá cũ, worker đánh dấu STALE_DATA_RETRY_SCHEDULED, không tiếp tục báo chờ nến mới.
+8. Lỗi API/dữ liệu/model được ghi lại; cursor không tiến lên khi forecast thất bại. Worker thử lại với exponential backoff tối đa 5 phút.
+9. Khi tiến trình khởi động lại, cursor đã lưu ngăn forecast lại các nến cũ. Process lock ngăn hai worker cùng ghi một state.
 
 ## Chạy thử
 
@@ -47,6 +49,7 @@ Dừng bằng Ctrl+C. Trên Windows, cần chạy trong tiến trình PowerShell
 | CONTINUOUS_ENGINE_HISTORY_LIMIT | 3000 | Số nến lịch sử tối đa mỗi forecast |
 | CONTINUOUS_ENGINE_STATE_PATH | data/continuous_engine_state.json | Cursor/heartbeat/latest forecast |
 | CONTINUOUS_ENGINE_HISTORY_PATH | data/continuous_engine_history.jsonl | Lịch sử forecast |
+| CONTINUOUS_ENGINE_SCORE_INTERVAL_SECONDS | 900 | Khoảng cách tối thiểu giữa các lần chấm forecast đáo hạn |
 | CONTINUOUS_ENGINE_TELEGRAM_NOTIFY | true | Tự gửi nhận định nếu có token và ID được phép |
 | TELEGRAM_BOT_TOKEN | — | Token Telegram khi bật notification |
 | TELEGRAM_ALLOWED_USER_IDS | — | Danh sách chat/user ID được gửi báo cáo |
@@ -84,6 +87,8 @@ Các mức 45%/55% chỉ là ngưỡng phân loại mô tả, chưa được hi�
 
 - Đây là continuous scheduler cho probability engine hiện có, không phải foundation model mới được huấn luyện.
 - Forecast được chạy khi có nến mới, không phải chạy vô hạn cùng một dữ liệu. Điều này giúp tránh tạo dự báo trùng và giới hạn chi phí.
-- Dữ liệu OHLCV vẫn có thể trễ, thiếu hoặc sai; stale feed sẽ bị chặn, lỗi sẽ được lưu và thử lại.
+- Dữ liệu OHLCV vẫn có thể trễ, thiếu hoặc sai; stale feed được phát hiện ngay cả khi cursor chưa đổi.
+- Bộ chấm tự động đánh giá dự báo đã đáo hạn, nhưng kết quả mẫu nhỏ vẫn chỉ mang tính sơ bộ; không tự hiệu chuẩn hoặc thay đổi trọng số mô hình.
 - Dự báo chưa hiệu chuẩn ngoài mẫu (NOT_CALIBRATED). Mọi đầu ra vẫn là research-only.
+- Bộ chấm giá dùng close của nến hoàn tất đầu tiên có close-time bằng hoặc sau horizon mục tiêu; điều này cần được hiểu là đánh giá trên dữ liệu OHLCV theo timeframe, không phải tick-price chính xác tại từng mili giây.
 - Worker không sử dụng OKX private API, không có API key giao dịch, không đặt/sửa/hủy lệnh.

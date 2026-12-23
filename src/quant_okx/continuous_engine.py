@@ -389,6 +389,59 @@ def _telegram_notify(summary: dict[str, Any]) -> None:
             LOG.warning("Không gửi được Telegram notification tới %s: %s", chat_id, exc)
 
 
+def _telegram_notify_dqn(report: dict[str, Any]) -> None:
+    """Notify allowlisted users only when the background DQN monitor trains a model."""
+    events = report.get("triggered_learning_events") or []
+    if not events:
+        return
+    enabled = os.getenv("CONTINUOUS_ENGINE_TELEGRAM_NOTIFY", "true").strip().lower()
+    if enabled not in {"1", "true", "yes", "on"}:
+        return
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_ids = [
+        item.strip()
+        for item in os.getenv("TELEGRAM_ALLOWED_USER_IDS", "").split(",")
+        if item.strip()
+    ]
+    if not token or not chat_ids:
+        LOG.info("DQN monitor produced training events; Telegram credentials are not configured.")
+        return
+
+    lines = ["🧠 QUANT ENGINE — DQN BACKGROUND LEARNING"]
+    for event in events:
+        learning = event.get("learning") or {}
+        validation = learning.get("validation") or {}
+        lines.append(
+            f"{event.get('asset')}: net PnL {event.get('net_return_pct')}% | "
+            f"training {learning.get('status', 'UNKNOWN')} | "
+            f"{learning.get('reason', '')}"
+        )
+        if validation:
+            lines.append(
+                f"Holdout reward {validation.get('mean_reward_pct')}% | "
+                f"P05 {validation.get('p05_reward_pct')}% | "
+                f"non-block {validation.get('non_block_action_rate')}"
+            )
+    lines.append(
+        "DQN chỉ được promote khi vượt cổng kiểm định; đây không phải giao dịch và không đặt lệnh."
+    )
+    message = "\\n".join(lines)
+    endpoint = f"https://api.telegram.org/bot{token}/sendMessage"
+    for chat_id in chat_ids:
+        try:
+            response = httpx.post(
+                endpoint,
+                json={"chat_id": chat_id, "text": message},
+                timeout=10.0,
+            )
+            response.raise_for_status()
+            payload = response.json()
+            if not payload.get("ok"):
+                raise RuntimeError(str(payload.get("description", "Telegram API error")))
+        except Exception as exc:
+            LOG.warning("Không gửi được DQN notification tới %s: %s", chat_id, exc)
+
+
 class ContinuousForecastEngine:
     """Poll OKX continuously and forecast only after a new candle is closed."""
 
@@ -609,6 +662,7 @@ class ContinuousForecastEngine:
                     "monitor_data_source": dqn_result.get("monitor_data_source"),
                 }
                 state.pop("dqn_monitor_error", None)
+                _telegram_notify_dqn(dqn_result)
             except Exception as exc:
                 state["dqn_monitor_error"] = (
                     f"{type(exc).__name__}: {exc}"

@@ -425,7 +425,7 @@ def _telegram_notify_dqn(report: dict[str, Any]) -> None:
     lines.append(
         "DQN chỉ được promote khi vượt cổng kiểm định; đây không phải giao dịch và không đặt lệnh."
     )
-    message = "\\n".join(lines)
+    message = "\n".join(lines)
     endpoint = f"https://api.telegram.org/bot{token}/sendMessage"
     for chat_id in chat_ids:
         try:

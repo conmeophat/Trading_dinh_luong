@@ -451,7 +451,7 @@ def test_account_recommendation_formatter_shows_rust_strategy_and_reference_pric
 
 
 
-def test_automatic_reinforcement_monitor_notifies_allowlisted_user(monkeypatch, tmp_path):
+def test_manual_reinforcement_learning_check_reports_to_requesting_user(monkeypatch, tmp_path):
     from quant_okx import telegram_bot
 
     bot = telegram_bot.TelegramQuantBot(
@@ -460,26 +460,31 @@ def test_automatic_reinforcement_monitor_notifies_allowlisted_user(monkeypatch, 
         news_store=tmp_path / "news.jsonl",
     )
     sent = []
+    checked = []
     monkeypatch.setattr(bot, "send_text", lambda chat_id, text: sent.append((chat_id, text)))
     monkeypatch.setattr(
         telegram_bot,
         "check_positions_and_learn",
-        lambda store: {
-            "trigger_threshold_pct": -10.0,
-            "reset_threshold_pct": -8.0,
-            "positions": [{"asset": "BTC", "status": "PROMOTED", "net_return_pct": -11.2}],
-            "triggered_learning_events": [{
-                "asset": "BTC",
-                "net_return_pct": -11.2,
-                "learning": {"status": "PROMOTED"},
-            }],
-        },
+        lambda store: (
+            checked.append(store)
+            or {
+                "trigger_threshold_pct": -10.0,
+                "reset_threshold_pct": -8.0,
+                "positions": [{"asset": "BTC", "status": "PROMOTED", "net_return_pct": -11.2}],
+                "triggered_learning_events": [{
+                    "asset": "BTC",
+                    "net_return_pct": -11.2,
+                    "learning": {"status": "PROMOTED"},
+                }],
+            }
+        ),
     )
     try:
-        bot._maybe_run_reinforcement_learning_monitor()
+        bot._run_reinforcement_learning_check(777)
     finally:
         bot.close()
 
+    assert checked == [bot.portfolio_store]
     assert len(sent) == 1
     assert sent[0][0] == 777
     assert "BTC" in sent[0][1]

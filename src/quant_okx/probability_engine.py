@@ -158,23 +158,72 @@ def forecast_from_candles(
         raise ValueError("scalp_min_probability phải nằm trong [0.5, 1).")
     if not math.isfinite(scalp_min_expected_net_return_pct):
         raise ValueError("scalp_min_expected_net_return_pct phải hữu hạn.")
-    required = {"close", "high", "low"}
+    required = {"open", "high", "low", "close"}
     missing = required - set(candles.columns)
     if missing:
-        raise ValueError(f"Thiếu cột dữ liệu nến: {sorted(missing)}")
-    close = pd.to_numeric(candles["close"], errors="coerce").to_numpy(dtype=float)
-    close = close[np.isfinite(close) & (close > 0)]
+        raise ValueError(f"Thiếu cột OHLC nến: {sorted(missing)}")
+
+    frame = candles.copy()
+    if "timestamp" in frame.columns:
+        frame = frame.sort_values("timestamp", kind="stable")
+    for column in ("open", "high", "low", "close"):
+        frame[column] = pd.to_numeric(frame[column], errors="coerce")
+    if "volume" in frame.columns:
+        frame["volume"] = pd.to_numeric(frame["volume"], errors="coerce")
+    else:
+        frame["volume"] = 1.0
+
+    o = frame["open"].to_numpy(dtype=float)
+    h = frame["high"].to_numpy(dtype=float)
+    l = frame["low"].to_numpy(dtype=float)
+    close = frame["close"].to_numpy(dtype=float)
+    volume = frame["volume"].to_numpy(dtype=float)
+    valid = (
+        np.isfinite(o) & np.isfinite(h) & np.isfinite(l) & np.isfinite(close)
+        & np.isfinite(volume) & (o > 0) & (h > 0) & (l > 0) & (close > 0)
+        & (volume >= 0) & (h >= np.maximum(o, close)) & (l <= np.minimum(o, close))
+    )
+    if not bool(np.all(valid)):
+        raise ValueError("Dữ liệu OHLCV chứa nến lỗi, không hữu hạn hoặc high/low không khớp open/close.")
+    frame = frame.reset_index(drop=True)
+    candles = frame
+    o = frame["open"].to_numpy(dtype=float)
+    h = frame["high"].to_numpy(dtype=float)
+    l = frame["low"].to_numpy(dtype=float)
+    close = frame["close"].to_numpy(dtype=float)
+    volume = frame["volume"].to_numpy(dtype=float)
     if close.size < 60:
-        raise ValueError("Cần ít nhất 60 nến giá hợp lệ.")
+        raise ValueError("Cần ít nhất 60 nến OHLCV hợp lệ.")
+
     log_returns = np.diff(np.log(close))
-    log_returns = log_returns[np.isfinite(log_returns)]
     if log_returns.size < 40:
         raise ValueError("Cần tối thiểu 40 suất sinh lợi lịch sử.")
+
+    # KiT-inspired causal candle state:
+    # [log gap, log body, log upper wick, log lower wick, log(volume / prior EMA)].
+    # EMA for bar t only uses volume from bars strictly before t.
+    half_life_bars = 5.0 * BARS_PER_DAY[timeframe]
+    volume_alpha = 1.0 - 2.0 ** (-1.0 / half_life_bars)
+    volume_ema = float(volume[0])
+    candle_features: list[list[float]] = []
+    for index in range(1, len(close)):
+        body_high = max(float(o[index]), float(close[index]))
+        body_low = min(float(o[index]), float(close[index]))
+        gap = math.log(float(o[index]) / float(close[index - 1]))
+        body = math.log(float(close[index]) / float(o[index]))
+        upper_wick = math.log(float(h[index]) / body_high)
+        lower_wick = math.log(body_low / float(l[index]))
+        relative_volume = math.log((float(volume[index]) + 1.0) / (volume_ema + 1.0))
+        candle_features.append([
+            gap, body, max(0.0, upper_wick), max(0.0, lower_wick), relative_volume,
+        ])
+        volume_ema = (1.0 - volume_alpha) * volume_ema + volume_alpha * float(volume[index])
     current_price = float(close[-1])
     block_length = max(2, min(20, int(round(math.sqrt(log_returns.size) / 2.0))))
     bars_per_day = BARS_PER_DAY[timeframe]
     native_input = {
         "log_returns": log_returns.tolist(),
+        "candle_features": candle_features,
         "current_price": current_price,
         "simulations": simulations,
         "seed": int(seed),
@@ -262,8 +311,8 @@ def forecast_from_candles(
         "status": scalp_status,
         "role": "research_screen_only_not_an_order_or_calibrated_probability",
         "warning": (
-            "P(net return >=1.5%) là tần suất mô phỏng cuối kỳ sau phí giả định, "
-            "chưa hiệu chuẩn ngoài mẫu và không dự đoán đường giá chạm TP trước khi giảm."
+            "P(net return >=1.5%) trong scalp_gate là tần suất mô phỏng giá cuối kỳ sau phí; "
+            "chưa hiệu chuẩn ngoài mẫu. Chỉ số first-touch nằm riêng trong path_risk và cũng chỉ là OHLC mô phỏng."
         ),
     }
 
@@ -272,7 +321,7 @@ def forecast_from_candles(
     forecast_as_of = (last_candle_open + bar_duration).isoformat()
 
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "instrument": pair,
         "bar": timeframe,
         "as_of": forecast_as_of,
@@ -313,7 +362,8 @@ def forecast_from_candles(
             ),
         },
         "limitations": [
-            "Không thể liệt kê tất cả mọi đường đi giá; engine lấy mẫu một tập kịch bản hữu hạn.",
+            "Các path OHLC được dựng bằng log-ratio gap/body/wicks và volume tương đối; chỉ là kịch bản tổng hợp từ lịch sử, không phải dự báo đã huấn luyện như KiT.",
+            "Barrier first-touch dùng high/low mô phỏng; nếu cùng một nến chạm cả hai phía, thứ tự được đánh dấu không rõ. Không mô phỏng tick, order book hoặc khớp lệnh.",
             "Kết quả phụ thuộc dữ liệu đầu vào, khung nến, giả định phân phối và seed.",
             "Các tài sản crypto có đuôi dày, thay đổi chế độ và cú sốc ngoài mẫu.",
             "Wyckoff và Benner chỉ là bối cảnh; Benner không được dùng để tăng xác suất.",
@@ -459,9 +509,31 @@ def format_probability_forecast(report: dict[str, Any]) -> str:
                 f" / {q['p50']:,.4f} / {q['p90']:,.4f} USDT"
             )
             lines.append(
+                f"    Độ lớn dịch chuyển kỳ vọng E[|log return|]: "
+                f"{summary['expected_absolute_log_return_pct']:.2f}%"
+                f" | Độ phân tán lợi suất cuối kỳ: "
+                f"{summary['terminal_log_return_dispersion_pct']:.2f}%"
+            )
+            lines.append(
                 f"    ES 5% PNL ròng: {summary['expected_shortfall_5pct_net_return_pct']:.2f}%"
                 f" | Tệ nhất mô phỏng: {summary['worst_simulated_net_return_pct']:.2f}%"
             )
+            path_risk = summary["path_risk"]
+            lines.append(
+                f"    Path DD P50/P95/tệ nhất: {path_risk['max_drawdown_p50_pct']:.2f}%"
+                f" / {path_risk['max_drawdown_p95_pct']:.2f}%"
+                f" / {path_risk['max_drawdown_worst_pct']:.2f}%"
+                f" | Vol mỗi nến TB: {path_risk['mean_realized_volatility_per_bar_pct']:.3f}%"
+            )
+            lines.append(
+                f"    P(chạm mục tiêu ròng +1,5% trước giảm gộp 5%): "
+                f"{path_risk['probability_net_target_1_5pct_before_gross_adverse_5pct'] * 100:.1f}%"
+                f" | P(giảm trước): "
+                f"{path_risk['probability_gross_adverse_5pct_before_net_target_1_5pct'] * 100:.1f}%"
+                f" | Cùng nến/không rõ thứ tự: "
+                f"{path_risk['probability_both_barriers_touched_same_bar'] * 100:.1f}%"
+            )
+            lines.append("    Mốc -5% chỉ là phép đo rủi ro tham khảo, không phải lệnh cắt lỗ.")
         rust = item.get("rust_quant_context") or {}
         wyckoff = item.get("wyckoff_context") or {}
         scalp = item.get("scalp_gate") or {}

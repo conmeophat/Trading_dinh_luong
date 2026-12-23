@@ -6,7 +6,7 @@ Hệ thống nghiên cứu định lượng OKX Spot cho BTC-USDT, ETH-USDT và 
 
 | Hạng mục | Hiện trạng |
 |---|---|
-| Phiên bản package | Python `0.10.0` / Rust `0.8.0` |
+| Phiên bản package | Python `0.13.0` / Rust `0.10.0` |
 | Môi trường | Python `>=3.11`, Rust `>=1.85` |
 | Thị trường | OKX Spot: `BTC-USDT`, `ETH-USDT`, `SOL-USDT` |
 | Khung phân tích chính | `1H`, `4H`, `1D`; xác nhận ngắn hạn `30S`, `5M`, `15M` |
@@ -75,13 +75,15 @@ Python reports / Telegram responses / local research records
 ## Quy tắc lợi nhuận và thoát vị thế
 
 - **Mục tiêu ngày: 1,5%** là chỉ tiêu đo lường, không phải lợi nhuận được bảo đảm. Engine không mở lệnh cưỡng ép để cố đạt chỉ tiêu.
-- **Chỉ bán khi lợi nhuận ròng sau phí mua + phí bán đạt ít nhất 1,5%.**
+- **SELL thông thường** chỉ được thực hiện trong mô phỏng khi lợi nhuận ròng sau phí mua + phí bán đạt ít nhất 1,5%.
+- **Ngoại lệ bảo vệ vốn trong backtest:** ATR protective stop được phép đóng vị thế ở mức lỗ; stop được kiểm tra bằng Low, gap xuyên stop được mô phỏng tại Open và nếu cùng nến chạm stop lẫn take-profit thì giả định stop xảy ra trước.
 - PnL ròng âm dù chỉ một lượng nhỏ: không bán.
 - PnL bằng 0: không bán.
 - PnL dương nhưng dưới 1,5%: vẫn giữ.
 - Tính PnL và giá bán tối thiểu bằng `rust_decimal::Decimal`, không làm tròn thành số thực trước khi kiểm tra.
 - Engine có một lớp kiểm tra cuối trong hàm đóng vị thế; nếu điều kiện lợi nhuận không đạt, Rust từ chối đóng.
-- Không force-close vị thế khi hết dữ liệu backtest. Vị thế chưa đạt mục tiêu được báo cáo là vị thế mở, cùng PnL chưa thực hiện và giá bán tối thiểu.
+- Không force-close vị thế khi hết dữ liệu backtest. Vị thế chưa đạt mục tiêu được báo cáo là vị thế mở, cùng PnL chưa thực hiện, giá bán tối thiểu và mức ATR stop ban đầu.
+- Backtest mới có ATR protective stop; đây là mô hình stop theo OHLC, không phải bảo đảm giá khớp. Stop có thể trượt giá khi gap, và hiện chưa mô phỏng order book, queue position, partial fill hoặc spread thực tế.
 
 **Rủi ro:** Quy tắc không bán lỗ có thể khóa vốn vô thời hạn trong tài sản giảm giá. Giá trị tài sản vẫn có thể giảm rất sâu; không bán lỗ không có nghĩa là không lỗ kinh tế. 1,5% mỗi ngày không thể được bảo đảm bởi bất kỳ bộ máy giao dịch nào.
 
@@ -251,6 +253,8 @@ Halving calendar và event study là lớp nghiên cứu Python; nó chưa đư�
 | `NEWS_STORE_PATH` | File lịch sử điểm tin tức |
 | `NEWS_MAX_AGE_HOURS` | Tuổi tối đa của điểm news |
 | `PORTFOLIO_STORE_PATH` | File sổ danh mục cục bộ |
+| `CONTINUOUS_ENGINE_SCORE_INTERVAL_SECONDS` | Chu kỳ chấm forecast đáo hạn, mặc định 900 giây |
+| `CONTINUOUS_ENGINE_DQN_MONITOR_INTERVAL_SECONDS` | Chu kỳ giám sát ledger và DQN, mặc định 300 giây |
 | `AI_FORECAST_STORE_PATH` | File lịch sử forecast AI |
 | `FORECAST_PREDICTIONS_STORE_PATH` | File forecast do engine phát hành |
 | `FORECAST_OUTCOMES_STORE_PATH` | File kết quả forecast đã đến hạn |
@@ -283,6 +287,7 @@ Xem tại: [GitHub Actions](https://github.com/conmeophat/Trading_dinh_luong/act
 
 - Hiện tại chỉ là research/backtest engine; **chưa gửi lệnh thật lên OKX**.
 - Chưa có vòng đời quản lý lệnh live, xử lý partial fills, lot size / tick size, lệnh limit được xếp hàng, reconnect WebSocket hoặc đồng bộ trạng thái vị thế.
+- Backtest có ATR stop và giả định stop-first trong nến, nhưng chưa mô phỏng spread/order book/queue/partial fills; kết quả vẫn có thể lạc quan hoặc sai khác so với Demo Trading.
 - Mô phỏng candle high chạm take-profit không đảm bảo lệnh limit thực tế chắc chắn được khớp.
 - Không bán lỗ có thể khiến vốn bị khóa vô hạn. Cần đánh giá cả max drawdown, thời gian giữ vị thế và tỷ lệ vốn mắc kẹt, không chỉ win rate.
 - Phải kiểm định out-of-sample, walk-forward và OKX Demo Trading trước khi cân nhắc tiền thật.
@@ -858,6 +863,38 @@ python -m pytest -q
 ```
 
 
+### KiT-inspired nâng cấp path-wise OHLCV scenarios
+
+Probability engine v3 giữ nguyên ba nhánh thống kê block-bootstrap / Student-t / Gaussian, nhưng mỗi kịch bản nay được dựng thành chuỗi **OHLC mô phỏng**, dựa trên 5 đặc trưng log-ratio đã tính nhân quả từ nến đóng:
+
+- `gap = ln(open_t / close_{t-1})`
+- `body = ln(close_t / open_t)`
+- `upper_wick = ln(high_t / max(open_t, close_t))`
+- `lower_wick = ln(min(open_t, close_t) / low_t)`
+- `relative_volume = ln((volume_t + 1) / (EMA_{t-1} + 1))`
+
+Nhánh block-bootstrap lấy mẫu cả vector 5 chiều theo block để giữ quan hệ đồng thời và phần nào cấu trúc phụ thuộc thời gian của nến. Nhánh Student-t/Gaussian sinh lợi suất đóng cửa theo phân phối tương ứng rồi ghép với gap/râu nến/volume shape lấy mẫu từ lịch sử. Nếu dữ liệu có nến OHLCV không hợp lệ, engine fail-closed; không tự nội suy hoặc bịa high/low.
+
+Mỗi path được đánh giá riêng, bổ sung:
+- realized volatility bình quân theo từng nến, không annualize;
+- maximum drawdown theo các close mô phỏng, P50/P90/P95/tệ nhất và Expected Shortfall 5%;
+- maximum adverse/favorable excursion dùng low/high mô phỏng;
+- tỷ lệ volume dự báo so EMA lịch sử;
+- first-touch trong path: mục tiêu **+1,5% net sau phí** trước ngưỡng bất lợi **-5% gross**, hoặc ngược lại.
+
+**Quan trọng:** barrier dựa vào high/low nến mô phỏng, không phải tick thật. Nếu high và low của cùng một nến cùng chạm hai ngưỡng, engine đánh dấu *ambiguous* (không đoán thứ tự). Mốc -5% là thước đo bất lợi để so sánh kịch bản, **không phải yêu cầu cắt lỗ** và không ghi đè quy tắc bán/risk gate hiện tại. Kết quả chưa mô phỏng spread, order book, slippage, latency hoặc khả năng khớp; không tự tạo lệnh hay sửa BUY/SELL/risk gate. Dữ liệu volume chỉ là tỷ lệ tương đối theo EMA, không phải dự báo volume tuyệt đối đã hiệu chuẩn.
+
+### KiT-inspired: tách hướng giá khỏi độ lớn và độ bất định
+
+Tham khảo nghiên cứu trong [Luciferbobo/KiT](https://github.com/Luciferbobo/KiT), engine bổ sung hai thống kê trên **phân phối lợi suất cuối kỳ của các kịch bản Monte Carlo**:
+
+- `expected_absolute_log_return_pct`: trung bình trị tuyệt đối của log-return cuối kỳ. Chỉ số đo độ lớn dịch chuyển; các kịch bản tăng và giảm không triệt tiêu nhau.
+- `terminal_log_return_dispersion_pct`: độ lệch chuẩn mẫu của log-return cuối kỳ giữa các kịch bản. Chỉ số đo độ phân tán/không chắc chắn giữa các kịch bản, **không phải** volatility bên trong đường đi từng nến.
+
+Hai chỉ số được báo cáo riêng với `expected_return_pct` (hướng/kỳ vọng lợi suất), các quantile và Expected Shortfall. Chúng chỉ bổ sung thông tin nghiên cứu, **chưa thay đổi điểm BUY/SELL, phân bổ vốn hoặc cổng rủi ro** vì vẫn cần hiệu chuẩn walk-forward theo từng tài sản và horizon.
+
+Giới hạn: `expected_absolute_log_return_pct` và `terminal_log_return_dispersion_pct` vẫn đo phân phối lợi suất cuối kỳ. Probability engine v3 đã bổ sung OHLC paths mô phỏng và các chỉ số path-wise ở mục ngay phía trên; tuy nhiên đó là mô phỏng dựa trên lịch sử, chưa hiệu chuẩn ngoài mẫu, chưa mô phỏng tick/order book/khớp lệnh. Không được diễn giải các tần suất mô phỏng thành xác suất thắng đã chứng minh hoặc dùng riêng chúng để tăng vị thế.
+
 ### Kiểm định dự báo sau khi hết hạn — Brier score
 
 Mỗi lần chạy engine, các xác suất BTC/ETH/SOL theo từng horizon được lưu vào `data/forecast_predictions.jsonl` với giá tham chiếu, thời điểm phát hành, thời điểm mục tiêu, nguồn mô hình và ID duy nhất. Khi horizon đã kết thúc, có thể chạy:
@@ -946,7 +983,7 @@ Báo cáo forecast có thêm `scalp_gate`, tách biệt với xác suất giá t
 - Nếu Rust báo regime `bear_trend`, `high_volatility`, risk gate bị chặn, hoặc Rust không đọc được regime/risk gate, scalp screen trả trạng thái BLOCKED.
 - Sideway có thể được gắn nhãn `SIDEWAYS_GRID_SCALP_RESEARCH_CANDIDATE`; nhãn này chỉ là ứng viên nghiên cứu Grid/scalp, không phải lệnh mua.
 
-Giới hạn quan trọng: xác suất này là xác suất giá cuối horizon sau phí, **không phải** xác suất giá chạm take-profit +1,5% trước khi chạm stop-loss trong ngày. Nó không mô phỏng đầy đủ đường đi trong ngày, order book, spread, slippage, tick/lot rounding hay thời gian khớp. Tần suất mô phỏng chưa được hiệu chuẩn ngoài mẫu; ngưỡng 70% là bộ lọc thử nghiệm, không phải ngưỡng đã chứng minh sinh lời.
+Giới hạn quan trọng: xác suất trong `scalp_gate` vẫn là xác suất giá cuối horizon sau phí, **không phải** xác suất chạm take-profit trước ngưỡng bất lợi. Một chỉ số first-touch riêng đã có trong `path_risk` của probability engine v3; chỉ số đó dùng high/low OHLC tổng hợp từ mẫu lịch sử, không mô phỏng tick thật, spread, order book, slippage, tick/lot rounding hay thời gian khớp. Tần suất mô phỏng chưa được hiệu chuẩn ngoài mẫu; ngưỡng 70% là bộ lọc thử nghiệm, không phải ngưỡng đã chứng minh sinh lời.
 
 ### 7. Phạm vi mục tiêu tuần
 
@@ -987,7 +1024,7 @@ Python `0.10.0` / Rust `0.8.0` nâng cấp bộ não từ DQN một tầng ẩn 
 
 #### Kích hoạt và dữ liệu huấn luyện
 
-- Telegram bot kiểm tra sổ vị thế mỗi 5 phút khi long-polling đang hoạt động.
+- Continuous Engine kiểm tra sổ vị thế đã đối soát mỗi 5 phút (mặc định), độc lập với Telegram polling.
 - PnL ròng ước tính tính cả phí mua và phí bán. Vị thế có PnL ròng **<= -10%** kích hoạt một đợt huấn luyện; khi hồi phục trên **-8%**, trạng thái trigger được đặt lại. Khi dữ liệu/kiểm định thiếu, hệ thống có thể thử lại sau 6 giờ.
 - Nguồn huấn luyện: OKX public Spot OHLCV 1H của BTC/ETH/SOL, lấy tối đa 5.000 nến mỗi tài sản (hoặc số nến API thực tế còn cung cấp).
 - Tập ví dụ bao phủ nhiều trạng thái tăng, giảm, đi ngang và biến động; không chỉ chọn các đoạn giảm sâu. Trigger từ vị thế lỗ quyết định **khi nào huấn luyện lại**, không quyết định loại trạng thái thị trường duy nhất được phép học.
@@ -1032,6 +1069,17 @@ Nếu không có `GITHUB_TOKEN`, checkpoint có thể được promote local nh�
 - Cổng an toàn cứng trong `/recommend` chặn mọi phân bổ mua/DCA mới cho tài sản đang lỗ ròng từ 10% trở lên, kể cả khi chưa có model.
 - DQN chỉ tác động đến phân bổ nghiên cứu tài khoản qua Telegram `/recommend`; không thay thế `/report`, `/brain`, CLI hoặc backtest.
 - Nếu DQN cho phép `ALLOW_SMALL_RESEARCH_ENTRY`, ngân sách nghiên cứu vẫn bị giới hạn tối đa 10% deployment cap và tối đa 10% USDT. Không có lệnh nào được gửi lên sàn.
-- DQN không tự đặt lệnh, không tự DCA, không tự bán, không sửa vị thế đang mở và không thể ghi đè SELL gate yêu cầu PnL ròng tối thiểu +1,5%.
-- Bot phải chạy liên tục mới giám sát mỗi 5 phút. Khi bot dừng, không có monitor nền.
+- DQN không tự đặt lệnh, không tự DCA, không tự bán, không sửa vị thế đang mở và không thể ghi đè SELL gate +1,5% của lệnh SELL thông thường. Protective stop trong backtest là ngoại lệ nghiên cứu riêng; nó không phải luồng thoát lệnh live.
+- Continuous Engine phải chạy trên worker luôn bật và có ledger đã đối soát trên persistent volume để DQN monitor hoạt động. Không có OKX private account sync nên engine không tự xác minh số lượng, giá vốn hoặc fill thực tế.
 - DQN chỉ học reward giả lập từ dữ liệu công khai. Promote không chứng minh có lợi thế thống kê; phải tiếp tục walk-forward, paper trading và đo kết quả thực tế.
+
+
+## Continuous Quant Engine — tự dự báo 24/7
+
+Bổ sung tiến trình nền `quant-okx-engine`: tự theo dõi nến OKX đã đóng cho BTC/ETH/SOL trên 1H, 4H, 1D; tự chạy Probability Engine khi phát hiện nến mới; lưu heartbeat, cursor và lịch sử; thử lại có backoff khi dữ liệu/API/model lỗi; chống chạy trùng bằng process lock. Nếu cấu hình Telegram token và user ID được phép, worker tự gửi thông báo sau mỗi forecast mới; không cần gửi lệnh để kích hoạt dự báo.
+
+Hướng dẫn vận hành, biến môi trường, persistent volume và cách triển khai một worker service riêng: [docs/CONTINUOUS_ENGINE.md](docs/CONTINUOUS_ENGINE.md).
+
+Chạy kiểm tra một chu kỳ: `quant-okx-engine --once`. Chạy liên tục: `quant-okx-engine`.
+
+**Lưu ý:** worker chỉ chạy 24/7 khi được host trên dịch vụ luôn bật và có restart policy phù hợp. Dùng persistent volume cho thư mục `data`. Forecast là research-only, chưa hiệu chuẩn ngoài mẫu và không đặt lệnh.

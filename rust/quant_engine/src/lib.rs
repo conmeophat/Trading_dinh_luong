@@ -999,7 +999,7 @@ fn backtest(
     candles: &[Candle],
     opens: &[f64],
     highs: &[f64],
-    _lows: &[f64],
+    lows: &[f64],
     closes: &[f64],
     indicators: &Indicators,
     advanced: &AdvancedIndicators,

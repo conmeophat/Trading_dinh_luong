@@ -6,7 +6,7 @@ Hệ thống nghiên cứu định lượng OKX Spot cho BTC-USDT, ETH-USDT và 
 
 | Hạng mục | Hiện trạng |
 |---|---|
-| Phiên bản package | Python `0.12.0` / Rust `0.9.0` |
+| Phiên bản package | Python `0.13.0` / Rust `0.10.0` |
 | Môi trường | Python `>=3.11`, Rust `>=1.85` |
 | Thị trường | OKX Spot: `BTC-USDT`, `ETH-USDT`, `SOL-USDT` |
 | Khung phân tích chính | `1H`, `4H`, `1D`; xác nhận ngắn hạn `30S`, `5M`, `15M` |
@@ -75,13 +75,15 @@ Python reports / Telegram responses / local research records
 ## Quy tắc lợi nhuận và thoát vị thế
 
 - **Mục tiêu ngày: 1,5%** là chỉ tiêu đo lường, không phải lợi nhuận được bảo đảm. Engine không mở lệnh cưỡng ép để cố đạt chỉ tiêu.
-- **Chỉ bán khi lợi nhuận ròng sau phí mua + phí bán đạt ít nhất 1,5%.**
+- **SELL thông thường** chỉ được thực hiện trong mô phỏng khi lợi nhuận ròng sau phí mua + phí bán đạt ít nhất 1,5%.
+- **Ngoại lệ bảo vệ vốn trong backtest:** ATR protective stop được phép đóng vị thế ở mức lỗ; stop được kiểm tra bằng Low, gap xuyên stop được mô phỏng tại Open và nếu cùng nến chạm stop lẫn take-profit thì giả định stop xảy ra trước.
 - PnL ròng âm dù chỉ một lượng nhỏ: không bán.
 - PnL bằng 0: không bán.
 - PnL dương nhưng dưới 1,5%: vẫn giữ.
 - Tính PnL và giá bán tối thiểu bằng `rust_decimal::Decimal`, không làm tròn thành số thực trước khi kiểm tra.
 - Engine có một lớp kiểm tra cuối trong hàm đóng vị thế; nếu điều kiện lợi nhuận không đạt, Rust từ chối đóng.
-- Không force-close vị thế khi hết dữ liệu backtest. Vị thế chưa đạt mục tiêu được báo cáo là vị thế mở, cùng PnL chưa thực hiện và giá bán tối thiểu.
+- Không force-close vị thế khi hết dữ liệu backtest. Vị thế chưa đạt mục tiêu được báo cáo là vị thế mở, cùng PnL chưa thực hiện, giá bán tối thiểu và mức ATR stop ban đầu.
+- Backtest mới có ATR protective stop; đây là mô hình stop theo OHLC, không phải bảo đảm giá khớp. Stop có thể trượt giá khi gap, và hiện chưa mô phỏng order book, queue position, partial fill hoặc spread thực tế.
 
 **Rủi ro:** Quy tắc không bán lỗ có thể khóa vốn vô thời hạn trong tài sản giảm giá. Giá trị tài sản vẫn có thể giảm rất sâu; không bán lỗ không có nghĩa là không lỗ kinh tế. 1,5% mỗi ngày không thể được bảo đảm bởi bất kỳ bộ máy giao dịch nào.
 
@@ -283,6 +285,7 @@ Xem tại: [GitHub Actions](https://github.com/conmeophat/Trading_dinh_luong/act
 
 - Hiện tại chỉ là research/backtest engine; **chưa gửi lệnh thật lên OKX**.
 - Chưa có vòng đời quản lý lệnh live, xử lý partial fills, lot size / tick size, lệnh limit được xếp hàng, reconnect WebSocket hoặc đồng bộ trạng thái vị thế.
+- Backtest có ATR stop và giả định stop-first trong nến, nhưng chưa mô phỏng spread/order book/queue/partial fills; kết quả vẫn có thể lạc quan hoặc sai khác so với Demo Trading.
 - Mô phỏng candle high chạm take-profit không đảm bảo lệnh limit thực tế chắc chắn được khớp.
 - Không bán lỗ có thể khiến vốn bị khóa vô hạn. Cần đánh giá cả max drawdown, thời gian giữ vị thế và tỷ lệ vốn mắc kẹt, không chỉ win rate.
 - Phải kiểm định out-of-sample, walk-forward và OKX Demo Trading trước khi cân nhắc tiền thật.
@@ -1064,7 +1067,7 @@ Nếu không có `GITHUB_TOKEN`, checkpoint có thể được promote local nh�
 - Cổng an toàn cứng trong `/recommend` chặn mọi phân bổ mua/DCA mới cho tài sản đang lỗ ròng từ 10% trở lên, kể cả khi chưa có model.
 - DQN chỉ tác động đến phân bổ nghiên cứu tài khoản qua Telegram `/recommend`; không thay thế `/report`, `/brain`, CLI hoặc backtest.
 - Nếu DQN cho phép `ALLOW_SMALL_RESEARCH_ENTRY`, ngân sách nghiên cứu vẫn bị giới hạn tối đa 10% deployment cap và tối đa 10% USDT. Không có lệnh nào được gửi lên sàn.
-- DQN không tự đặt lệnh, không tự DCA, không tự bán, không sửa vị thế đang mở và không thể ghi đè SELL gate yêu cầu PnL ròng tối thiểu +1,5%.
+- DQN không tự đặt lệnh, không tự DCA, không tự bán, không sửa vị thế đang mở và không thể ghi đè SELL gate +1,5% của lệnh SELL thông thường. Protective stop trong backtest là ngoại lệ nghiên cứu riêng; nó không phải luồng thoát lệnh live.
 - Bot phải chạy liên tục mới giám sát mỗi 5 phút. Khi bot dừng, không có monitor nền.
 - DQN chỉ học reward giả lập từ dữ liệu công khai. Promote không chứng minh có lợi thế thống kê; phải tiếp tục walk-forward, paper trading và đo kết quả thực tế.
 

@@ -84,3 +84,10 @@ Mỗi báo cáo cần công bố:
 ## Trạng thái phát hành
 
 Cho đến khi toàn bộ cổng trên có bằng chứng tái lập được, ứng dụng chỉ được xem là công cụ research/decision-support. Không gắn nhãn 10/10, không tuyên bố win rate 100%, và không đặt lệnh bằng tài khoản thật.
+
+
+## Module mới trên main
+
+- quant_okx.risk_engine.evaluate_risk_gate: pure function nhận equity/cash/market value đã đối soát, freshness, daily PnL và drawdown; khóa entry mới khi vi phạm ngưỡng, nhưng không khóa risk exit.
+- quant_okx.execution_simulator.simulate_market_order: đi bộ bids/asks theo Level-2 snapshot, ước lượng VWAP, spread, slippage, impact, fee, lot rounding và thiếu thanh khoản. Snapshot stale hoặc depth thiếu sẽ không được coi là full fill.
+- Hai module này không gửi lệnh và không thay thế OKX private API, order lifecycle, stop trên sàn hoặc Demo/Shadow.

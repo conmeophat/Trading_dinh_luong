@@ -6,7 +6,7 @@ Hệ thống nghiên cứu định lượng OKX Spot cho BTC-USDT, ETH-USDT và 
 
 | Hạng mục | Hiện trạng |
 |---|---|
-| Phiên bản package | Python `0.13.1` / Rust `0.10.1` |
+| Phiên bản package | Python `0.13.2` / Rust `0.10.1` |
 | Môi trường | Python `>=3.11`, Rust `>=1.85` |
 | Thị trường | OKX Spot: `BTC-USDT`, `ETH-USDT`, `SOL-USDT` |
 | Khung phân tích chính | `1H`, `4H`, `1D`; xác nhận ngắn hạn `30S`, `5M`, `15M` |
@@ -18,6 +18,8 @@ Hệ thống nghiên cứu định lượng OKX Spot cho BTC-USDT, ETH-USDT và 
 ### Các nhóm chức năng
 
 - **Quant Core:** chỉ báo, trạng thái thị trường, tín hiệu, sizing, PnL sau phí và backtest.
+- **Risk Gate:** khóa vị thế mới khi dữ liệu cũ, sổ tài khoản chưa đối soát, vi phạm daily loss, drawdown hoặc giới hạn exposure; không khóa risk exit.
+- **Execution Estimator:** đi bộ Level-2 order book, ước lượng VWAP/fee/spread/impact và stress slippage; thiếu depth hoặc snapshot stale thì block. Không gửi lệnh.
 - **DCA / Hybrid Brain:** lập kế hoạch nhiều tầng và đề xuất phân bổ; không tự đặt lệnh.
 - **Probability Forecast:** mô phỏng kịch bản Monte Carlo, đối chiếu prediction markets và chấm điểm dự báo sau hạn.
 - **AI News Intelligence:** nhận đánh giá BTC/ETH/SOL do AI web tạo và người dùng nhập vào; không tự quét Internet 24/7.
@@ -83,6 +85,10 @@ Python reports / Telegram responses / local research records
 - Không force-close vị thế chỉ vì hết dữ liệu backtest. Vị thế còn mở được mark-to-market và báo cáo riêng cùng mức ATR stop ban đầu.
 - Backtest có ATR protective stop và risk SELL được phép hiện thực hóa khoản lỗ; đây vẫn là mô hình OHLC, không phải bảo đảm giá khớp. Spread, order book, queue position, partial fill, thanh khoản và slippage thực tế chưa được mô phỏng đầy đủ.
 
+**Execution estimator:** chỉ xử lý Level-2 snapshot do caller cung cấp; không mô phỏng queue position/resting limit fills và không gửi lệnh.
+
+**Risk Gate:** dùng equity/cash/exposure đã đối soát và dữ liệu tươi. Mặc định khóa entry khi daily loss đạt 2%, drawdown đạt 10%, gross exposure vượt 50%, một tài sản vượt 25%, dữ liệu stale hoặc sổ tài khoản chưa đối soát. Đây là policy mặc định, chưa được tối ưu bằng thống kê.
+
 **Rủi ro:** ATR stop trong backtest vẫn chỉ là xấp xỉ OHLC, không bảo đảm giá khớp. Tín hiệu SELL có thể ghi nhận khoản lỗ; điều đó là cần thiết để mô hình không che giấu drawdown. Mục tiêu 1,5% mỗi ngày/tuần không thể được bảo đảm bởi bất kỳ bộ máy giao dịch nào.
 
 ## Cấu trúc mã nguồn
@@ -105,6 +111,8 @@ Python reports / Telegram responses / local research records
 │  ├─ indicators.py                # Rust indicator adapter
 │  ├─ strategy.py                  # Rust signal adapter
 │  ├─ backtest.py                  # Rust backtest adapter
+│  ├─ risk_engine.py               # Fail-closed portfolio risk gate
+│  ├─ execution_simulator.py       # Level-2 depth-walk estimator
 │  ├─ portfolio_brain.py           # Grid / Darvas / DCA / Quant plan
 │  ├─ account_brain.py             # Cross-asset capital allocation
 │  ├─ portfolio_store.py           # Local P2P / balance ledger

@@ -6,7 +6,7 @@ Hệ thống nghiên cứu định lượng OKX Spot cho BTC-USDT, ETH-USDT và 
 
 | Hạng mục | Hiện trạng |
 |---|---|
-| Phiên bản package | Python `0.13.0` / Rust `0.10.0` |
+| Phiên bản package | Python `0.13.1` / Rust `0.10.1` |
 | Môi trường | Python `>=3.11`, Rust `>=1.85` |
 | Thị trường | OKX Spot: `BTC-USDT`, `ETH-USDT`, `SOL-USDT` |
 | Khung phân tích chính | `1H`, `4H`, `1D`; xác nhận ngắn hạn `30S`, `5M`, `15M` |
@@ -65,7 +65,7 @@ Python reports / Telegram responses / local research records
 | OKX public data adapter | Python | Lấy ticker và nến Spot đã đóng; phân trang lịch sử |
 | Multi-factor indicators / signals | Rust | EMA, RSI, ATR, MACD, ADX/DMI, volume flow, cấu trúc giá, BUY/SELL/HOLD |
 | Grid / Darvas / DCA planning | Rust + Python adapter | Tạo kế hoạch, kiểm tra cổng rủi ro và ngân sách |
-| PnL / fees / SELL guard | Rust | Decimal PnL; kiểm tra lợi nhuận ròng sau phí |
+| PnL / fees / risk exits | Rust | Decimal PnL; phí; mục tiêu chốt lời và thoát vị thế theo tín hiệu rủi ro |
 | Backtesting / scorecards | Rust | Mô phỏng giao dịch, drawdown và thống kê ngày/tuần |
 | Probability engine | Rust + Python adapter | Monte Carlo ensemble, kết quả xác suất và định dạng báo cáo |
 | DQN reinforcement module | Rust + Python adapter | Huấn luyện, suy luận và kiểm định checkpoint |
@@ -238,7 +238,7 @@ Halving calendar và event study là lớp nghiên cứu Python; nó chưa đư�
 | `RISK_PER_TRADE` | Ngân sách sizing, không phải stop-loss |
 | `MAX_ALLOCATION` | Giới hạn vốn vị thế trong backtest |
 | `ATR_SIZING_MULTIPLE` | Hệ số ATR dùng khi sizing |
-| `MIN_NET_PROFIT_PCT` | SELL gate; không được thấp hơn 1,5 |
+| `MIN_NET_PROFIT_PCT` | Mục tiêu take-profit ròng sau phí; không chặn tín hiệu SELL quản trị rủi ro |
 | `DAILY_RETURN_TARGET_PCT` | Benchmark PnL ngày |
 | `DAILY_RETURN_TARGET_STEP_PCT` | Mức tăng benchmark sau ngày không đạt |
 | `WEEKLY_RETURN_TARGET_PCT` | Benchmark PnL tuần |
@@ -1007,7 +1007,7 @@ Các trọng số và ngưỡng trên là quy tắc xác nhận thử nghiệm, 
 
 ### 9. Học tăng cường sâu Dueling Double DQN v2
 
-Python `0.10.0` / Rust `0.8.0` nâng cấp bộ não từ DQN một tầng ẩn nhỏ sang **Deep Dueling Double DQN với Prioritized Experience Replay (PER)**. Mô hình chạy native Rust, không phụ thuộc PyTorch/libtorch. Nó là bộ lọc cơ hội mua mới cho Telegram `/recommend`, không phải bot tự giao dịch.
+Python `0.13.1` / Rust `0.10.1` hiện sử dụng kiến trúc DQN nâng cấp từ DQN một tầng ẩn nhỏ sang **Deep Dueling Double DQN với Prioritized Experience Replay (PER)**. Mô hình chạy native Rust, không phụ thuộc PyTorch/libtorch. Nó là bộ lọc cơ hội mua mới cho Telegram `/recommend`, không phải bot tự giao dịch.
 
 #### Kiến trúc mạng
 
@@ -1067,7 +1067,7 @@ Nếu không có `GITHUB_TOKEN`, checkpoint có thể được promote local nh�
 - Cổng an toàn cứng trong `/recommend` chặn mọi phân bổ mua/DCA mới cho tài sản đang lỗ ròng từ 10% trở lên, kể cả khi chưa có model.
 - DQN chỉ tác động đến phân bổ nghiên cứu tài khoản qua Telegram `/recommend`; không thay thế `/report`, `/brain`, CLI hoặc backtest.
 - Nếu DQN cho phép `ALLOW_SMALL_RESEARCH_ENTRY`, ngân sách nghiên cứu vẫn bị giới hạn tối đa 10% deployment cap và tối đa 10% USDT. Không có lệnh nào được gửi lên sàn.
-- DQN không tự đặt lệnh, không tự DCA, không tự bán, không sửa vị thế đang mở và không thể ghi đè SELL gate +1,5% của lệnh SELL thông thường. Protective stop trong backtest là ngoại lệ nghiên cứu riêng; nó không phải luồng thoát lệnh live.
+- DQN không tự đặt lệnh, không tự DCA, không tự bán và không sửa vị thế đang mở; DQN chỉ lọc cơ hội mua mới trong luồng nghiên cứu. Tín hiệu SELL/risk exit của Quant độc lập với mục tiêu take-profit +1,5%. Protective stop trong backtest vẫn chưa phải luồng thoát lệnh live.
 - Continuous Engine phải chạy trên worker luôn bật và có ledger đã đối soát trên persistent volume để DQN monitor hoạt động. Không có OKX private account sync nên engine không tự xác minh số lượng, giá vốn hoặc fill thực tế.
 - DQN chỉ học reward giả lập từ dữ liệu công khai. Promote không chứng minh có lợi thế thống kê; phải tiếp tục walk-forward, paper trading và đo kết quả thực tế.
 

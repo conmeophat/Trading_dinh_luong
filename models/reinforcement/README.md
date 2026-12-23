@@ -13,4 +13,4 @@ The checkpoint contains neural-network weights and aggregate validation metrics 
 
 Legacy schema-v1 checkpoints are incompatible with the v2 architecture and are not loaded into the new network. The inference adapter fails closed if no valid v2 checkpoint is available.
 
-Publishing requires a Fine-grained GitHub token with Contents read/write access to this private repository, supplied to the running bot as `GITHUB_TOKEN`. Never commit the token.
+Publishing requires a fine-grained GitHub token with Contents read/write access to this repository, supplied to the running bot as `GITHUB_TOKEN`. This repository is public, so published model weights and aggregate validation metrics are public; do not publish secrets, account data or private position records. Never commit the token.

@@ -25,6 +25,7 @@ from .config import ALLOWED_INSTRUMENTS, load_settings
 from .forecast_tracking import evaluate_matured_forecasts
 from .okx_client import OKXPublicClient
 from .probability_engine import forecast_asset
+from .reinforcement_learning import check_positions_and_learn
 
 LOG = logging.getLogger("quant_okx.continuous_engine")
 
@@ -33,6 +34,7 @@ DEFAULT_BARS = ("1H", "4H", "1D")
 DEFAULT_STATE_PATH = Path(os.getenv("CONTINUOUS_ENGINE_STATE_PATH", "data/continuous_engine_state.json"))
 DEFAULT_HISTORY_PATH = Path(os.getenv("CONTINUOUS_ENGINE_HISTORY_PATH", "data/continuous_engine_history.jsonl"))
 DEFAULT_SCORE_INTERVAL_SECONDS = 900
+DEFAULT_DQN_MONITOR_INTERVAL_SECONDS = 300
 
 
 class ContinuousEngineError(RuntimeError):
@@ -404,6 +406,8 @@ class ContinuousForecastEngine:
         forecast_fn: Callable[..., dict[str, Any]] | None = None,
         forecast_scoring_fn: Callable[..., dict[str, Any]] | None = None,
         score_interval_seconds: int = DEFAULT_SCORE_INTERVAL_SECONDS,
+        dqn_monitor_fn: Callable[[], dict[str, Any]] | None = None,
+        dqn_monitor_interval_seconds: int = DEFAULT_DQN_MONITOR_INTERVAL_SECONDS,
     ):
         if not instruments or set(instruments) - set(ALLOWED_INSTRUMENTS):
             raise ValueError("CONTINUOUS_ENGINE_INSTRUMENTS có cặp không được hỗ trợ.")
@@ -417,17 +421,21 @@ class ContinuousForecastEngine:
             raise ValueError("history_limit phải từ 100 đến 100.000.")
         if not 60 <= score_interval_seconds <= 86400:
             raise ValueError("score_interval_seconds phải từ 60 đến 86400.")
+        if not 60 <= dqn_monitor_interval_seconds <= 86400:
+            raise ValueError("dqn_monitor_interval_seconds phải từ 60 đến 86400.")
         self.instruments = tuple(dict.fromkeys(item.upper() for item in instruments))
         self.bars = tuple(dict.fromkeys(item.upper() for item in bars))
         self.poll_seconds = poll_seconds
         self.simulations = simulations
         self.history_limit = history_limit
         self.score_interval_seconds = score_interval_seconds
+        self.dqn_monitor_interval_seconds = dqn_monitor_interval_seconds
         self.state_path = Path(state_path)
         self.history_path = Path(history_path)
         self.client = client or OKXPublicClient(load_settings().base_url)
         self.forecast_fn = forecast_fn or forecast_asset
         self.forecast_scoring_fn = forecast_scoring_fn or evaluate_matured_forecasts
+        self.dqn_monitor_fn = dqn_monitor_fn or check_positions_and_learn
 
     def run_cycle(self, *, now: datetime | None = None) -> dict[str, Any]:
         current = _parse_utc(now or _utc_now())
@@ -574,6 +582,39 @@ class ContinuousForecastEngine:
                 )[:1000]
                 LOG.exception("Không chấm được forecast đã đáo hạn; worker sẽ thử lại theo chu kỳ.")
 
+        # DQN position supervision is a separate background task. It does not
+        # depend on Telegram long polling and never submits an exchange order.
+        last_dqn_attempt = state.get("last_dqn_monitor_attempt_at")
+        dqn_due = True
+        if last_dqn_attempt:
+            try:
+                dqn_due = (
+                    current - _parse_utc(last_dqn_attempt)
+                ).total_seconds() >= self.dqn_monitor_interval_seconds
+            except (TypeError, ValueError):
+                dqn_due = True
+        if dqn_due:
+            state["last_dqn_monitor_attempt_at"] = _iso(current)
+            try:
+                dqn_result = self.dqn_monitor_fn()
+                state["last_dqn_monitor_success_at"] = _iso(current)
+                state["dqn_monitor_snapshot"] = {
+                    "checked_at_utc": dqn_result.get("checked_at_utc"),
+                    "trigger_threshold_pct": dqn_result.get("trigger_threshold_pct"),
+                    "reset_threshold_pct": dqn_result.get("reset_threshold_pct"),
+                    "positions": dqn_result.get("positions", []),
+                    "triggered_learning_events": dqn_result.get("triggered_learning_events", []),
+                    "active_model_generation": dqn_result.get("active_model_generation"),
+                    "active_model_source": dqn_result.get("active_model_source"),
+                    "monitor_data_source": dqn_result.get("monitor_data_source"),
+                }
+                state.pop("dqn_monitor_error", None)
+            except Exception as exc:
+                state["dqn_monitor_error"] = (
+                    f"{type(exc).__name__}: {exc}"
+                )[:1000]
+                LOG.exception("DQN background monitor failed; retry on next monitor interval.")
+
         state["last_heartbeat_at"] = _iso(_utc_now())
         state["last_cycle_result"] = {
             "successes": successes,
@@ -666,6 +707,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         )),
         help="Minimum interval between matured forecast scoring runs.",
     )
+    parser.add_argument(
+        "--dqn-monitor-interval-seconds",
+        type=int,
+        default=int(os.getenv(
+            "CONTINUOUS_ENGINE_DQN_MONITOR_INTERVAL_SECONDS",
+            str(DEFAULT_DQN_MONITOR_INTERVAL_SECONDS),
+        )),
+        help="Minimum interval between manual-ledger DQN position checks.",
+    )
     parser.add_argument("--state", default=str(DEFAULT_STATE_PATH))
     parser.add_argument("--history", default=str(DEFAULT_HISTORY_PATH))
     return parser.parse_args(argv)
@@ -686,6 +736,7 @@ def main(argv: list[str] | None = None) -> None:
         simulations=args.simulations,
         history_limit=args.history_limit,
         score_interval_seconds=args.score_interval_seconds,
+        dqn_monitor_interval_seconds=args.dqn_monitor_interval_seconds,
         state_path=args.state,
         history_path=args.history,
     )

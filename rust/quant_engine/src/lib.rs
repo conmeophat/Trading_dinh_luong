@@ -91,6 +91,8 @@ struct OpenPositionOutput {
     unrealized_net_return_pct: f64,
     minimum_net_profit_to_sell_pct: f64,
     minimum_exit_price_after_fees: f64,
+    /// Initial ATR-based protective stop used by the historical simulator.
+    stop_price: f64,
     held_days: Option<f64>,
 }
 
@@ -107,6 +109,8 @@ struct BacktestOutput {
     unrealized_pnl: f64,
     blocked_loss_sell_count: usize,
     blocked_below_target_sell_count: usize,
+    /// Number of protective ATR stops executed, including loss-making exits.
+    risk_exit_count: usize,
     min_net_profit_pct: f64,
     daily_return_target_pct: f64,
     daily_observation_days: usize,
@@ -167,6 +171,7 @@ struct Position {
     entry_price: Decimal,
     entry_fee: Decimal,
     entry_cost: Decimal,
+    stop_price: Decimal,
     entry_timestamp: String,
 }
 
@@ -888,6 +893,7 @@ fn close_position(
     reason: &str,
     fee: Decimal,
     min_profit: Decimal,
+    allow_loss_for_protective_exit: bool,
 ) -> Result<(), String> {
     let Some(pos) = position.clone() else { return Ok(()) };
     let exit_fee = pos.quantity * exit_price * fee;
@@ -895,9 +901,11 @@ fn close_position(
     let net_pnl = net_proceeds - pos.entry_cost;
     let net_return = net_pnl / pos.entry_cost * HUNDRED;
 
-    // Last-resort invariant: Rust refuses every losing/sub-threshold sale.
-    if net_pnl <= ZERO || net_return < min_profit {
-        return Err("Profit guard invariant violated: refusing to close position".to_string());
+    // Ordinary strategy exits still obey the profit floor. Protective exits
+    // deliberately may realize a loss; refusing every loss can turn a bounded
+    // risk budget into an unbounded hold.
+    if !allow_loss_for_protective_exit && (net_pnl <= ZERO || net_return < min_profit) {
+        return Err("Profit guard invariant violated: refusing ordinary close".to_string());
     }
 
     *cash += net_proceeds;
@@ -916,6 +924,21 @@ fn close_position(
     });
     *position = None;
     Ok(())
+}
+
+/// Conservative stop-market fill model for OHLC bars:
+/// - a gap below the stop fills at the worse open;
+/// - otherwise a touch fills at the stop;
+/// - the backtest checks this before take-profit, so a same-bar double touch
+///   is resolved pessimistically as stop-first.
+fn protective_stop_fill(open: Decimal, low: Decimal, stop: Decimal) -> Option<Decimal> {
+    if open <= stop {
+        Some(open)
+    } else if low <= stop {
+        Some(stop)
+    } else {
+        None
+    }
 }
 
 fn date_days_between(start: &str, end: &str) -> Option<f64> {
@@ -1005,6 +1028,7 @@ fn backtest(
             unrealized_pnl: 0.0,
             blocked_loss_sell_count: 0,
             blocked_below_target_sell_count: 0,
+            risk_exit_count: 0,
             min_net_profit_pct: f64_from_dec(min_profit),
             daily_return_target_pct: f64_from_dec(daily_target),
             daily_observation_days: 0,
@@ -1037,26 +1061,40 @@ fn backtest(
     let mut trades: Vec<TradeOutput> = Vec::new();
     let mut blocked_loss_sells = 0usize;
     let mut blocked_below_target_sells = 0usize;
+    let mut risk_exit_count = 0usize;
     let mut daily_equity: BTreeMap<String, Decimal> = BTreeMap::new();
     let mut equity_marks: Vec<Decimal> = Vec::new();
 
     for index in 50..candles.len() {
         let current_open = dec_from_f64(opens[index], "open")?;
         let current_high = dec_from_f64(highs[index], "high")?;
+        let current_low = dec_from_f64(lows[index], "low")?;
         let current_close = dec_from_f64(closes[index], "close")?;
         let timestamp = candles[index].timestamp.clone();
 
-        // A resting take-profit is checked before evaluating new strategy actions.
+        // Protective stop is checked before take-profit. If both barriers are
+        // inside one OHLC candle, intrabar order is unknowable, so stop-first is
+        // the conservative assumption. A gap through the stop fills at the open.
         if let Some(pos) = position.clone() {
-            let target_price = minimum_exit_price(
-                pos.quantity, pos.entry_price, pos.entry_fee, fee, min_profit
-            )?;
-            if current_high >= target_price {
-                let fill_price = if current_open > target_price { current_open } else { target_price };
+            if let Some(fill_price) = protective_stop_fill(current_open, current_low, pos.stop_price) {
                 close_position(
                     &mut position, &mut cash, &mut total_fees, &mut trades,
-                    fill_price, &timestamp, "Net profit target reached", fee, min_profit,
+                    fill_price, &timestamp,
+                    "ATR protective stop triggered (conservative stop-first OHLC fill)",
+                    fee, min_profit, true,
                 )?;
+                risk_exit_count += 1;
+            } else {
+                let target_price = minimum_exit_price(
+                    pos.quantity, pos.entry_price, pos.entry_fee, fee, min_profit
+                )?;
+                if current_high >= target_price {
+                    let fill_price = if current_open > target_price { current_open } else { target_price };
+                    close_position(
+                        &mut position, &mut cash, &mut total_fees, &mut trades,
+                        fill_price, &timestamp, "Net profit target reached", fee, min_profit, false,
+                    )?;
+                }
             }
         }
 
@@ -1100,7 +1138,7 @@ fn backtest(
                 continue;
             }
             let sizing_distance = dec_from_f64(atr, "atr")? * atr_multiple;
-            if sizing_distance <= ZERO {
+            if sizing_distance <= ZERO || next_open <= sizing_distance {
                 continue;
             }
             // Adaptive risk sizing: the raw configured risk is scaled down
@@ -1146,6 +1184,7 @@ fn backtest(
                 entry_price: next_open,
                 entry_fee,
                 entry_cost,
+                stop_price: next_open - sizing_distance,
                 entry_timestamp: candles[index + 1].timestamp.clone(),
             });
         } else if signal.action == "SELL" {
@@ -1153,7 +1192,7 @@ fn backtest(
                 close_position(
                     &mut position, &mut cash, &mut total_fees, &mut trades,
                     next_open, &candles[index + 1].timestamp,
-                    "Strategy SELL signal (profit guard passed)", fee, min_profit,
+                    "Strategy SELL signal (profit guard passed)", fee, min_profit, false,
                 )?;
             }
         }
@@ -1184,6 +1223,7 @@ fn backtest(
             unrealized_net_return_pct: f64_from_dec(current_net_return),
             minimum_net_profit_to_sell_pct: f64_from_dec(min_profit),
             minimum_exit_price_after_fees: f64_from_dec(target_price),
+            stop_price: f64_from_dec(pos.stop_price),
             held_days,
         });
     }
@@ -1335,6 +1375,7 @@ fn backtest(
         unrealized_pnl: f64_from_dec(unrealized_pnl),
         blocked_loss_sell_count: blocked_loss_sells,
         blocked_below_target_sell_count: blocked_below_target_sells,
+        risk_exit_count,
         min_net_profit_pct: f64_from_dec(min_profit),
         daily_return_target_pct: f64_from_dec(daily_target),
         daily_observation_days: daily_observations,
@@ -2771,6 +2812,7 @@ mod tests {
             entry_price,
             entry_fee,
             entry_cost,
+            stop_price: dec("95", "test stop").unwrap(),
             entry_timestamp: "2026-01-01T00:00:00Z".to_string(),
         });
         let mut cash = dec("500", "cash").unwrap();
@@ -2788,6 +2830,7 @@ mod tests {
             "test tiny loss",
             dec("0.001", "fee").unwrap(),
             dec("1.5", "profit floor").unwrap(),
+            false,
         );
 
         assert!(result.is_err());
@@ -2795,6 +2838,69 @@ mod tests {
         assert_eq!(cash, initial_cash, "cash must not move on blocked sell");
         assert_eq!(total_fees, ZERO, "no exit fee is charged for a blocked sell");
         assert!(trades.is_empty(), "blocked sell must not enter the trade ledger");
+    }
+
+    #[test]
+    fn protective_stop_fills_at_open_when_price_gaps_below_stop() {
+        let fill = protective_stop_fill(
+            dec("92", "open").unwrap(),
+            dec("90", "low").unwrap(),
+            dec("95", "stop").unwrap(),
+        );
+        assert_eq!(fill, Some(dec("92", "gap fill").unwrap()));
+    }
+
+    #[test]
+    fn protective_stop_fills_at_stop_when_low_touches_without_gap() {
+        let fill = protective_stop_fill(
+            dec("100", "open").unwrap(),
+            dec("94", "low").unwrap(),
+            dec("95", "stop").unwrap(),
+        );
+        assert_eq!(fill, Some(dec("95", "stop fill").unwrap()));
+    }
+
+    #[test]
+    fn protective_stop_does_not_fill_when_low_stays_above_stop() {
+        let fill = protective_stop_fill(
+            dec("100", "open").unwrap(),
+            dec("96", "low").unwrap(),
+            dec("95", "stop").unwrap(),
+        );
+        assert_eq!(fill, None);
+    }
+
+    #[test]
+    fn protective_exit_can_realize_a_loss_but_ordinary_exit_cannot() {
+        let quantity = dec("1", "quantity").unwrap();
+        let entry_price = dec("100", "entry").unwrap();
+        let entry_fee = dec("0.1", "entry fee").unwrap();
+        let entry_cost = quantity * entry_price + entry_fee;
+        let mut position = Some(Position {
+            quantity,
+            entry_price,
+            entry_fee,
+            entry_cost,
+            stop_price: dec("95", "stop").unwrap(),
+            entry_timestamp: "2026-01-01T00:00:00Z".to_string(),
+        });
+        let mut cash = dec("500", "cash").unwrap();
+        let mut fees = ZERO;
+        let mut trades = Vec::new();
+        let result = close_position(
+            &mut position, &mut cash, &mut fees, &mut trades,
+            dec("94", "stop fill").unwrap(),
+            "2026-01-02T00:00:00Z",
+            "protective stop",
+            dec("0.001", "fee").unwrap(),
+            dec("1.5", "profit floor").unwrap(),
+            true,
+        );
+        assert!(result.is_ok());
+        assert!(position.is_none());
+        assert_eq!(trades.len(), 1);
+        assert!(trades[0].pnl_after_fees < 0.0);
+        assert_eq!(trades[0].exit_reason, "protective stop");
     }
 
     #[test]

@@ -22,6 +22,7 @@ from typing import Any, Callable
 import httpx
 
 from .config import ALLOWED_INSTRUMENTS, load_settings
+from .forecast_tracking import evaluate_matured_forecasts
 from .okx_client import OKXPublicClient
 from .probability_engine import forecast_asset
 
@@ -31,10 +32,15 @@ TIMEFRAME_SECONDS = {"1H": 60 * 60, "4H": 4 * 60 * 60, "1D": 24 * 60 * 60}
 DEFAULT_BARS = ("1H", "4H", "1D")
 DEFAULT_STATE_PATH = Path(os.getenv("CONTINUOUS_ENGINE_STATE_PATH", "data/continuous_engine_state.json"))
 DEFAULT_HISTORY_PATH = Path(os.getenv("CONTINUOUS_ENGINE_HISTORY_PATH", "data/continuous_engine_history.jsonl"))
+DEFAULT_SCORE_INTERVAL_SECONDS = 900
 
 
 class ContinuousEngineError(RuntimeError):
     """Raised when the continuous engine cannot safely start or persist state."""
+
+
+class StaleMarketDataError(ContinuousEngineError):
+    """Raised when OKX keeps returning candles older than the freshness budget."""
 
 
 def _utc_now() -> datetime:
@@ -396,6 +402,8 @@ class ContinuousForecastEngine:
         history_path: str | Path = DEFAULT_HISTORY_PATH,
         client: Any | None = None,
         forecast_fn: Callable[..., dict[str, Any]] | None = None,
+        forecast_scoring_fn: Callable[..., dict[str, Any]] | None = None,
+        score_interval_seconds: int = DEFAULT_SCORE_INTERVAL_SECONDS,
     ):
         if not instruments or set(instruments) - set(ALLOWED_INSTRUMENTS):
             raise ValueError("CONTINUOUS_ENGINE_INSTRUMENTS có cặp không được hỗ trợ.")
@@ -407,15 +415,19 @@ class ContinuousForecastEngine:
             raise ValueError("simulations phải từ 1.000 đến 50.000.")
         if not 100 <= history_limit <= 100000:
             raise ValueError("history_limit phải từ 100 đến 100.000.")
+        if not 60 <= score_interval_seconds <= 86400:
+            raise ValueError("score_interval_seconds phải từ 60 đến 86400.")
         self.instruments = tuple(dict.fromkeys(item.upper() for item in instruments))
         self.bars = tuple(dict.fromkeys(item.upper() for item in bars))
         self.poll_seconds = poll_seconds
         self.simulations = simulations
         self.history_limit = history_limit
+        self.score_interval_seconds = score_interval_seconds
         self.state_path = Path(state_path)
         self.history_path = Path(history_path)
         self.client = client or OKXPublicClient(load_settings().base_url)
         self.forecast_fn = forecast_fn or forecast_asset
+        self.forecast_scoring_fn = forecast_scoring_fn or evaluate_matured_forecasts
 
     def run_cycle(self, *, now: datetime | None = None) -> dict[str, Any]:
         current = _parse_utc(now or _utc_now())
@@ -439,28 +451,32 @@ class ContinuousForecastEngine:
                     candidate_as_of = _latest_closed_candle_as_of(
                         self.client, instrument, bar
                     )
+                    # Freshness is checked on EVERY poll, even when the candle
+                    # cursor has not advanced. Otherwise a frozen OKX feed can
+                    # masquerade indefinitely as "waiting for the next candle".
+                    max_age = timedelta(
+                        seconds=max(15 * 60, TIMEFRAME_SECONDS[bar] * 2)
+                    )
+                    age = current - candidate_as_of
+                    if age > max_age:
+                        raise StaleMarketDataError(
+                            f"Nến {bar} gần nhất quá cũ ({age}). Feed bị đánh dấu stale."
+                        )
+                    if candidate_as_of > current + timedelta(minutes=2):
+                        raise ContinuousEngineError(
+                            "Timestamp nến đóng nằm trong tương lai; dữ liệu bị từ chối."
+                        )
+
                     previous_as_of = (state.get("processed_as_of") or {}).get(key)
                     if previous_as_of and candidate_as_of <= _parse_utc(previous_as_of):
                         state.setdefault("feed_status", {})[key] = {
                             "status": "WAITING_FOR_NEXT_CLOSED_CANDLE",
                             "latest_closed_as_of": _iso(candidate_as_of),
                             "checked_at": _iso(current),
+                            "data_age_seconds": max(0.0, age.total_seconds()),
                         }
                         skipped += 1
                         continue
-
-                    max_age = timedelta(
-                        seconds=max(15 * 60, TIMEFRAME_SECONDS[bar] * 2)
-                    )
-                    age = current - candidate_as_of
-                    if age > max_age:
-                        raise ContinuousEngineError(
-                            f"Nến {bar} gần nhất quá cũ ({age}). Không tạo forecast từ feed stale."
-                        )
-                    if candidate_as_of > current + timedelta(minutes=2):
-                        raise ContinuousEngineError(
-                            "Timestamp nến đóng nằm trong tương lai; dữ liệu bị từ chối."
-                        )
 
                     LOG.info("Bắt đầu dự báo tự động: %s %s", instrument, bar)
                     report = self.forecast_fn(
@@ -516,13 +532,47 @@ class ContinuousForecastEngine:
                     errors.append({"key": key, "error": message})
                     _set_retry(state, key, current, message)
                     state.setdefault("feed_status", {})[key] = {
-                        "status": "ERROR_RETRY_SCHEDULED",
+                        "status": (
+                            "STALE_DATA_RETRY_SCHEDULED"
+                            if isinstance(exc, StaleMarketDataError)
+                            else "ERROR_RETRY_SCHEDULED"
+                        ),
                         "checked_at": _iso(current),
                         "error": message[:1000],
                     }
                     state["last_errors"] = errors[-20:]
                     LOG.exception("Chu kỳ dự báo lỗi tại %s: %s", key, exc)
                     save_state(state, self.state_path)
+
+        # Automatically score matured predictions in the background. This is
+        # rate-limited independently from the 30-second market polling loop.
+        last_scoring_attempt = state.get("last_forecast_scoring_attempt_at")
+        scoring_due = True
+        if last_scoring_attempt:
+            try:
+                scoring_due = (
+                    current - _parse_utc(last_scoring_attempt)
+                ).total_seconds() >= self.score_interval_seconds
+            except (TypeError, ValueError):
+                scoring_due = True
+        if scoring_due:
+            state["last_forecast_scoring_attempt_at"] = _iso(current)
+            try:
+                score_result = self.forecast_scoring_fn(now=current)
+                state["last_forecast_scoring_success_at"] = _iso(current)
+                state["forecast_score_snapshot"] = {
+                    "total_predictions": score_result.get("total_predictions", 0),
+                    "pending_predictions": score_result.get("pending_predictions", 0),
+                    "scored_predictions": score_result.get("scored_predictions", 0),
+                    "newly_scored": score_result.get("newly_scored", 0),
+                    "groups": score_result.get("groups", []),
+                }
+                state.pop("forecast_scoring_error", None)
+            except Exception as exc:
+                state["forecast_scoring_error"] = (
+                    f"{type(exc).__name__}: {exc}"
+                )[:1000]
+                LOG.exception("Không chấm được forecast đã đáo hạn; worker sẽ thử lại theo chu kỳ.")
 
         state["last_heartbeat_at"] = _iso(_utc_now())
         state["last_cycle_result"] = {
@@ -607,6 +657,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=int,
         default=int(os.getenv("CONTINUOUS_ENGINE_HISTORY_LIMIT", "3000")),
     )
+    parser.add_argument(
+        "--score-interval-seconds",
+        type=int,
+        default=int(os.getenv(
+            "CONTINUOUS_ENGINE_SCORE_INTERVAL_SECONDS",
+            str(DEFAULT_SCORE_INTERVAL_SECONDS),
+        )),
+        help="Minimum interval between matured forecast scoring runs.",
+    )
     parser.add_argument("--state", default=str(DEFAULT_STATE_PATH))
     parser.add_argument("--history", default=str(DEFAULT_HISTORY_PATH))
     return parser.parse_args(argv)
@@ -626,6 +685,7 @@ def main(argv: list[str] | None = None) -> None:
         poll_seconds=args.poll_seconds,
         simulations=args.simulations,
         history_limit=args.history_limit,
+        score_interval_seconds=args.score_interval_seconds,
         state_path=args.state,
         history_path=args.history,
     )

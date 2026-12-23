@@ -48,7 +48,7 @@ PyO3 boundary
 NATIVE RUST ENGINE
   ├─ Multi-factor Quant: trend / momentum / ADX-DMI / volume / volatility
   ├─ Grid / Darvas / DCA planning and position sizing
-  ├─ Decimal PnL guard and profit-only SELL gate
+  ├─ Decimal PnL accounting, profit-target pricing and independent risk exits
   ├─ Backtesting and daily / weekly scorecards
   ├─ Monte Carlo probability ensemble
   └─ DQN reinforcement-learning train / inference
@@ -75,17 +75,15 @@ Python reports / Telegram responses / local research records
 ## Quy tắc lợi nhuận và thoát vị thế
 
 - **Mục tiêu ngày: 1,5%** là chỉ tiêu đo lường, không phải lợi nhuận được bảo đảm. Engine không mở lệnh cưỡng ép để cố đạt chỉ tiêu.
-- **SELL thông thường** chỉ được thực hiện trong mô phỏng khi lợi nhuận ròng sau phí mua + phí bán đạt ít nhất 1,5%.
-- **Ngoại lệ bảo vệ vốn trong backtest:** ATR protective stop được phép đóng vị thế ở mức lỗ; stop được kiểm tra bằng Low, gap xuyên stop được mô phỏng tại Open và nếu cùng nến chạm stop lẫn take-profit thì giả định stop xảy ra trước.
-- PnL ròng âm dù chỉ một lượng nhỏ: không bán.
-- PnL bằng 0: không bán.
-- PnL dương nhưng dưới 1,5%: vẫn giữ.
-- Tính PnL và giá bán tối thiểu bằng `rust_decimal::Decimal`, không làm tròn thành số thực trước khi kiểm tra.
-- Engine có một lớp kiểm tra cuối trong hàm đóng vị thế; nếu điều kiện lợi nhuận không đạt, Rust từ chối đóng.
-- Không force-close vị thế khi hết dữ liệu backtest. Vị thế chưa đạt mục tiêu được báo cáo là vị thế mở, cùng PnL chưa thực hiện, giá bán tối thiểu và mức ATR stop ban đầu.
-- Backtest mới có ATR protective stop; đây là mô hình stop theo OHLC, không phải bảo đảm giá khớp. Stop có thể trượt giá khi gap, và hiện chưa mô phỏng order book, queue position, partial fill hoặc spread thực tế.
+- **Mục tiêu chốt lời +1,5%** được tính sau phí mua/bán và chỉ dùng để định giá mục tiêu take-profit; đây không phải điều kiện bắt buộc để được thoát vị thế.
+- **Tín hiệu SELL quản trị rủi ro** được giữ nguyên ngay cả khi PnL đang âm hoặc chưa đạt +1,5%. Backtest thực hiện tín hiệu SELL tại Open của nến kế tiếp; khoản lỗ được ghi nhận thay vì che giấu bằng cách giữ vị thế.
+- **ATR protective stop trong backtest** được kiểm tra bằng Low; gap xuyên stop được mô phỏng tại Open. Nếu cùng nến chạm stop lẫn take-profit thì giả định stop xảy ra trước.
+- Việc cho phép tín hiệu SELL khi lỗ không có nghĩa là phải bán ngay bằng mọi giá; nhà vận hành vẫn phải kiểm tra thanh khoản, khối lượng, phí, trạng thái sàn và nguyên nhân tín hiệu.
+- Tính PnL, phí và giá take-profit bằng `rust_decimal::Decimal`; số liệu PnL dùng để giải thích, không phải rào cản ngăn thoát rủi ro.
+- Không force-close vị thế chỉ vì hết dữ liệu backtest. Vị thế còn mở được mark-to-market và báo cáo riêng cùng mức ATR stop ban đầu.
+- Backtest có ATR protective stop và risk SELL được phép hiện thực hóa khoản lỗ; đây vẫn là mô hình OHLC, không phải bảo đảm giá khớp. Spread, order book, queue position, partial fill, thanh khoản và slippage thực tế chưa được mô phỏng đầy đủ.
 
-**Rủi ro:** Quy tắc không bán lỗ có thể khóa vốn vô thời hạn trong tài sản giảm giá. Giá trị tài sản vẫn có thể giảm rất sâu; không bán lỗ không có nghĩa là không lỗ kinh tế. 1,5% mỗi ngày không thể được bảo đảm bởi bất kỳ bộ máy giao dịch nào.
+**Rủi ro:** ATR stop trong backtest vẫn chỉ là xấp xỉ OHLC, không bảo đảm giá khớp. Tín hiệu SELL có thể ghi nhận khoản lỗ; điều đó là cần thiết để mô hình không che giấu drawdown. Mục tiêu 1,5% mỗi ngày/tuần không thể được bảo đảm bởi bất kỳ bộ máy giao dịch nào.
 
 ## Cấu trúc mã nguồn
 

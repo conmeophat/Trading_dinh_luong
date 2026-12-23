@@ -893,7 +893,7 @@ fn close_position(
     reason: &str,
     fee: Decimal,
     min_profit: Decimal,
-    allow_loss_for_protective_exit: bool,
+    allow_loss_for_risk_exit: bool,
 ) -> Result<(), String> {
     let Some(pos) = position.clone() else { return Ok(()) };
     let exit_fee = pos.quantity * exit_price * fee;
@@ -904,7 +904,7 @@ fn close_position(
     // Ordinary strategy exits still obey the profit floor. Protective exits
     // deliberately may realize a loss; refusing every loss can turn a bounded
     // risk budget into an unbounded hold.
-    if !allow_loss_for_protective_exit && (net_pnl <= ZERO || net_return < min_profit) {
+    if !allow_loss_for_risk_exit && (net_pnl <= ZERO || net_return < min_profit) {
         return Err("Profit guard invariant violated: refusing ordinary close".to_string());
     }
 
@@ -978,21 +978,6 @@ fn ordinal_to_date(ordinal: i64) -> String {
     let month = mp + if mp < 10 { 3 } else { -9 };
     year += if month <= 2 { 1 } else { 0 };
     format!("{year:04}-{month:02}-{day:02}")
-}
-
-fn suppress_sell_signal(
-    signal: &mut SignalOutput,
-    net_pnl: Decimal,
-    net_return_pct: Decimal,
-    min_profit_pct: Decimal,
-) {
-    let reason = format!(
-        "SELL bị chặn: PNL ròng sau phí hiện tại là {net_pnl} USDT ({net_return_pct:.4}%), chưa đạt ngưỡng +{min_profit_pct}%. Giữ HOLD; không phát tín hiệu bán."
-    );
-    signal.action = "HOLD".to_string();
-    signal.reason = reason.clone();
-    signal.quant_model.action = "HOLD".to_string();
-    signal.quant_model.reason = reason;
 }
 
 fn backtest(
@@ -1111,25 +1096,14 @@ fn backtest(
         }
         let next_open = dec_from_f64(opens[index + 1], "next_open")?;
         let mut signal = signal_at(index, candles, closes, indicators, advanced, position.is_some());
-        if signal.action == "SELL" {
-            if let Some(pos) = position.clone() {
-                let (allowed, net_pnl, net_return) = exit_is_allowed(
-                    pos.quantity, pos.entry_price, pos.entry_fee, next_open, fee, min_profit
-                )?;
-                if !allowed {
-                    if net_pnl <= ZERO {
-                        blocked_loss_sells += 1;
-                    } else {
-                        blocked_below_target_sells += 1;
-                    }
-                    suppress_sell_signal(&mut signal, net_pnl, net_return, min_profit);
-                }
-            } else {
-                signal.action = "HOLD".to_string();
-                signal.reason = "SELL bị chặn: không có vị thế và dữ liệu PNL để kiểm tra.".to_string();
-                signal.quant_model.action = "HOLD".to_string();
-                signal.quant_model.reason = signal.reason.clone();
-            }
+        // A strategy SELL is a risk/exit decision, not a take-profit order.
+        // Never suppress it solely because unrealized PnL is below the profit target.
+        // With no open position, there is nothing to close.
+        if signal.action == "SELL" && position.is_none() {
+            signal.action = "HOLD".to_string();
+            signal.reason = "SELL không có tác dụng vì backtest hiện không có vị thế mở.".to_string();
+            signal.quant_model.action = "HOLD".to_string();
+            signal.quant_model.reason = signal.reason.clone();
         }
 
         if signal.action == "BUY" && position.is_none() {
@@ -1192,7 +1166,7 @@ fn backtest(
                 close_position(
                     &mut position, &mut cash, &mut total_fees, &mut trades,
                     next_open, &candles[index + 1].timestamp,
-                    "Strategy SELL signal (profit guard passed)", fee, min_profit, false,
+                    "Strategy SELL risk exit (may realize a loss)", fee, min_profit, true,
                 )?;
             }
         }
@@ -1214,7 +1188,7 @@ fn backtest(
         )?;
         let held_days = date_days_between(&pos.entry_timestamp, &candles.last().unwrap().timestamp);
         open_position = Some(OpenPositionOutput {
-            status: "OPEN_NOT_SOLD_BELOW_PROFIT_FLOOR".to_string(),
+            status: "OPEN_AT_END_OF_BACKTEST".to_string(),
             entry_price: f64_from_dec(pos.entry_price),
             last_close: f64_from_dec(last_close),
             quantity: f64_from_dec(pos.quantity),
@@ -1519,11 +1493,11 @@ fn evaluate_signal_json(candles_json: &str, in_position: bool) -> PyResult<Strin
         closes.len() - 1, &candles, &closes, &indicators, &advanced, in_position
     );
     if in_position && signal.action == "SELL" {
-        // This legacy API does not receive entry price/quantity, so it must fail closed.
-        signal.action = "HOLD".to_string();
-        signal.reason = "SELL bị chặn: chưa cung cấp giá vốn và số lượng để xác minh PNL ròng tối thiểu +1,5%.".to_string();
-        signal.quant_model.action = "HOLD".to_string();
-        signal.quant_model.reason = signal.reason.clone();
+        // This legacy API cannot calculate position PnL without entry data.
+        // Keep the risk-exit signal; callers must reconcile quantity, fees and fills.
+        let reason = "SELL là tín hiệu thoát rủi ro của mô hình. API cũ không nhận giá vốn/số lượng nên không thể ước tính PnL; mức +1,5% chỉ là mục tiêu chốt lời, không phải điều kiện chặn thoát.".to_string();
+        signal.reason = reason.clone();
+        signal.quant_model.reason = reason;
     }
     serde_json::to_string(&signal)
         .map_err(|err| PyValueError::new_err(format!("Cannot serialize signal: {err}")))
@@ -1568,12 +1542,15 @@ fn evaluate_position_signal_json(
     if signal.action == "SELL" {
         let current_price = dec_from_f64(*closes.last().unwrap_or(&0.0), "current_close")
             .map_err(PyValueError::new_err)?;
-        let (allowed, net_pnl, net_return) =
-            exit_is_allowed(q, entry, entry_fee, current_price, fee, hurdle)
+        let (net_pnl, net_return) =
+            calculate_net_exit_metrics(q, entry, entry_fee, current_price, fee)
                 .map_err(PyValueError::new_err)?;
-        if !allowed {
-            suppress_sell_signal(&mut signal, net_pnl, net_return, hurdle);
-        }
+        let reason = format!(
+            "{} Ước tính tại giá đóng nến: PnL ròng sau phí {net_pnl} USDT ({net_return:.4}%). Mục tiêu chốt lời +{hurdle}% không phải điều kiện chặn tín hiệu thoát rủi ro; giá khớp thực tế có thể khác.",
+            signal.reason
+        );
+        signal.reason = reason.clone();
+        signal.quant_model.reason = reason;
     }
     serde_json::to_string(&signal)
         .map_err(|err| PyValueError::new_err(format!("Cannot serialize position signal: {err}")))
@@ -3003,7 +2980,7 @@ mod tests {
     }
 
     #[test]
-    fn position_signal_blocks_sell_at_a_loss_and_allows_it_above_profit_floor() {
+    fn position_signal_preserves_risk_sell_even_below_profit_target() {
         let candles = model_test_candles(260, -0.22, 0.004);
         assert_eq!(evaluate_test_model(&candles, true).action, "SELL");
         let current_price = candles.last().unwrap().close.parse::<f64>().unwrap();
@@ -3025,7 +3002,8 @@ mod tests {
             &candles_json, "1", &loss_entry.to_string(), "0.001", "1.5"
         ).unwrap();
         let loss_value: serde_json::Value = serde_json::from_str(&loss_json).unwrap();
-        assert_eq!(loss_value["action"], "HOLD");
+        assert_eq!(loss_value["action"], "SELL");
+        assert!(loss_value["reason"].as_str().unwrap().contains("không phải điều kiện chặn"));
 
         let profitable_entry = current_price * 0.90;
         let profit_json = evaluate_position_signal_json(

@@ -64,3 +64,36 @@ def test_hybrid_brain_rejects_deploying_more_than_75_percent_of_cash():
             available_cash=500.0,
             max_deploy_pct=0.9,
         )
+
+
+
+def test_risk_sell_is_not_suppressed_when_position_is_below_profit_target():
+    import math
+
+    count = 260
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    closes = [
+        200.0 - index * 0.22 + math.sin(index * 0.31) * 0.35
+        for index in range(count)
+    ]
+    candles = pd.DataFrame({
+        "timestamp": [start + timedelta(hours=4 * index) for index in range(count)],
+        "open": closes,
+        "high": [value + 0.5 for value in closes],
+        "low": [value - 0.5 for value in closes],
+        "close": closes,
+        "volume": [1000.0 + (index % 7) * 20.0 for index in range(count)],
+    })
+    current_price = closes[-1]
+    result = evaluate_portfolio_brain(
+        candles,
+        available_cash=500.0,
+        average_entry_price=current_price * 1.10,
+        current_quantity=1.0,
+    )
+
+    assert result["quant"]["raw_action_before_exit_context"] == "SELL"
+    assert result["quant"]["action"] == "SELL"
+    assert result["quant"]["sell_gate"]["risk_exit_recommended"] is True
+    assert result["quant"]["sell_gate"]["profit_target_reached"] is False
+    assert result["quant"]["sell_gate"]["status"] == "RISK_EXIT_RECOMMENDED_BELOW_PROFIT_TARGET"

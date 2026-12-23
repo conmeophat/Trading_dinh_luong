@@ -108,23 +108,30 @@ def evaluate_portfolio_brain(
         ))
         result["quant"]["action"] = guarded["action"]
         result["quant"]["reason"] = guarded["reason"]
-        result["quant"]["raw_action_before_pnl_gate"] = raw_action
+        result["quant"]["raw_action_before_exit_context"] = raw_action
+        profit_target_reached = float(net_pnl) > 0 and float(net_return) >= 1.5
+        risk_exit_recommended = guarded["action"] == "SELL"
         result["quant"]["sell_gate"] = {
-            "minimum_net_return_pct": 1.5,
+            "profit_target_pct": 1.5,
             "net_pnl_after_estimated_entry_and_exit_fees_usdt": float(net_pnl),
             "net_return_after_estimated_entry_and_exit_fees_pct": float(net_return),
-            "sell_allowed_by_pnl_gate": float(net_pnl) > 0 and float(net_return) >= 1.5,
+            "profit_target_reached": profit_target_reached,
+            "risk_exit_recommended": risk_exit_recommended,
             "status": (
-                "SELL_ALLOWED_PNL_FLOOR_PASSED"
-                if float(net_pnl) > 0 and float(net_return) >= 1.5
-                else "SELL_BLOCKED_HOLD_POSITION"
+                "RISK_EXIT_RECOMMENDED_BELOW_PROFIT_TARGET"
+                if risk_exit_recommended and not profit_target_reached
+                else "RISK_EXIT_AND_PROFIT_TARGET_REACHED"
+                if risk_exit_recommended and profit_target_reached
+                else "PROFIT_TARGET_REACHED_NO_SELL_SIGNAL"
+                if profit_target_reached
+                else "NO_RISK_EXIT_SIGNAL"
+            ),
+            "note": (
+                "Mục tiêu +1,5% chỉ dùng để đánh dấu mục tiêu lợi nhuận. "
+                "Không được dùng nó để chặn tín hiệu SELL quản trị rủi ro. "
+                "Đây vẫn là khuyến nghị nghiên cứu, không phải lệnh đã gửi hoặc khớp."
             ),
         }
-        if raw_action == "SELL" and guarded["action"] != "SELL":
-            result["raw_selected_strategy_before_pnl_gate"] = result["selected_strategy"]
-            result["selected_strategy"] = "HOLD_POSITION_SELL_BLOCKED_BY_PNL_GATE"
-            result["overall_gate"] = "SELL_BLOCKED_UNTIL_NET_PNL_AT_LEAST_1_5_PERCENT"
-            result["decision_reason"] = guarded["reason"]
     else:
         result["quant"]["sell_gate"] = {
             "status": "NO_OPEN_POSITION",

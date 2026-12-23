@@ -97,3 +97,54 @@ def test_risk_sell_is_not_suppressed_when_position_is_below_profit_target():
     assert result["quant"]["sell_gate"]["risk_exit_recommended"] is True
     assert result["quant"]["sell_gate"]["profit_target_reached"] is False
     assert result["quant"]["sell_gate"]["status"] == "RISK_EXIT_RECOMMENDED_BELOW_PROFIT_TARGET"
+
+
+def test_brain_fail_closes_new_entries_when_account_context_is_missing():
+    result = evaluate_portfolio_brain(make_range_candles(), available_cash=500.0)
+    assert result["risk_gate"]["status"] == "RISK_CONTEXT_MISSING_FAIL_CLOSED"
+    assert result["risk_gate"]["new_entries_allowed"] is False
+    assert result["risk_gate"]["risk_exits_allowed"] is True
+    assert result["overall_gate"] == "RISK_GATE_BLOCKED_NEW_ENTRIES"
+
+
+def test_brain_allows_pretrade_review_only_with_fresh_reconciled_context():
+    context = {
+        "equity_usdt": 500.0,
+        "cash_usdt": 500.0,
+        "positions_market_value_usdt": {},
+        "daily_pnl_pct": 0.0,
+        "drawdown_pct": 0.0,
+        "market_data_fresh": True,
+        "account_reconciled": True,
+        "proposed_asset": "SOL",
+        "proposed_notional_usdt": 100.0,
+        "proposed_risk_pct": 0.25,
+    }
+    result = evaluate_portfolio_brain(
+        make_range_candles(), available_cash=500.0, risk_context=context
+    )
+    assert result["risk_gate"]["new_entries_allowed"] is True
+    assert result["risk_gate"]["risk_exits_allowed"] is True
+    assert result["overall_gate"] == "PRETRADE_RISK_CHECK_PASSED_RESEARCH_ONLY"
+
+
+def test_brain_blocks_unreconciled_account_but_keeps_risk_exit_available():
+    context = {
+        "equity_usdt": 500.0,
+        "cash_usdt": 500.0,
+        "positions_market_value_usdt": {},
+        "daily_pnl_pct": 0.0,
+        "drawdown_pct": 0.0,
+        "market_data_fresh": True,
+        "account_reconciled": False,
+        "proposed_asset": "SOL",
+        "proposed_notional_usdt": 100.0,
+        "proposed_risk_pct": 0.25,
+    }
+    result = evaluate_portfolio_brain(
+        make_range_candles(), available_cash=500.0, risk_context=context
+    )
+    assert result["risk_gate"]["new_entries_allowed"] is False
+    assert result["risk_gate"]["risk_exits_allowed"] is True
+    assert "ACCOUNT_LEDGER_NOT_RECONCILED" in result["risk_gate"]["reasons"]
+    assert result["overall_gate"] == "RISK_GATE_BLOCKED_NEW_ENTRIES"

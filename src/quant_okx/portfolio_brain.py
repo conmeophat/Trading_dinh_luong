@@ -16,6 +16,7 @@ from .backtest import _serialize_candles
 from .config import load_settings
 from .dca import normalize_instrument
 from .okx_client import OKXPublicClient
+from .risk_engine import evaluate_risk_gate
 
 
 def evaluate_portfolio_brain(
@@ -31,6 +32,7 @@ def evaluate_portfolio_brain(
     dca_budget_usdt: float = 0.0,
     min_order_usdt: float = 10.0,
     max_dca_levels: int = 12,
+    risk_context: dict[str, Any] | None = None,
 ) -> dict:
     """Evaluate Grid + Darvas + DCA + Quant together in the Rust core."""
     if len(candles) < 60:
@@ -138,6 +140,35 @@ def evaluate_portfolio_brain(
             "minimum_net_return_pct": 1.5,
             "sell_allowed_by_pnl_gate": False,
         }
+
+    # A research plan is not trade authorization. Require a caller-supplied
+    # reconciled account snapshot before allowing a new entry.
+    if risk_context is None:
+        risk_gate = {
+            "status": "RISK_CONTEXT_MISSING_FAIL_CLOSED",
+            "new_entries_allowed": False,
+            "risk_exits_allowed": True,
+            "reasons": ["ACCOUNT_CONTEXT_NOT_PROVIDED"],
+        }
+    else:
+        risk_gate = evaluate_risk_gate(**risk_context).to_dict()
+    result["risk_gate"] = risk_gate
+    if not risk_gate["new_entries_allowed"]:
+        result["planned_strategy_before_risk_gate"] = result["selected_strategy"]
+        result["selected_strategy"] = "RISK_GATE_BLOCKED_NEW_ENTRIES"
+        result["overall_gate"] = "RISK_GATE_BLOCKED_NEW_ENTRIES"
+        result["decision_reason"] = (
+            str(result["decision_reason"]) + " Risk Gate khóa entry mới: "
+            + ", ".join(risk_gate["reasons"])
+        )
+        result.setdefault("safety_notes", []).append(
+            "Risk Gate đang khóa entry mới; tín hiệu SELL/thoát rủi ro vẫn được phép đánh giá."
+        )
+    else:
+        result["overall_gate"] = "PRETRADE_RISK_CHECK_PASSED_RESEARCH_ONLY"
+        result.setdefault("safety_notes", []).append(
+            "Risk Gate qua kiểm tra đầu vào; đây vẫn chưa phải xác nhận gửi/khớp lệnh."
+        )
     return result
 
 
@@ -153,6 +184,7 @@ def calculate_portfolio_brain(
     max_deploy_pct: float = 0.50,
     grid_levels: int = 5,
     darvas_lookback: int = 20,
+    risk_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Fetch closed OKX candles and build the combined strategy plan."""
     pair = normalize_instrument(instrument)
@@ -177,6 +209,7 @@ def calculate_portfolio_brain(
         average_entry_price=average_entry_price,
         current_quantity=current_quantity,
         dca_budget_usdt=dca_budget_usdt,
+        risk_context=risk_context,
     )
     result["instrument"] = pair
     result["bar"] = effective_bar

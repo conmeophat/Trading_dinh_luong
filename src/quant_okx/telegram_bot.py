@@ -636,10 +636,6 @@ class TelegramQuantBot:
             headers={"User-Agent": "quant-okx-telegram/1.0"},
         )
         self.base_url = f"{TELEGRAM_API}/bot{self.token}"
-        self.reinforcement_check_interval_seconds = 300.0
-        # A negative initial timestamp guarantees one scan immediately at startup.
-        self.last_reinforcement_check_at = -self.reinforcement_check_interval_seconds
-
     @classmethod
     def from_environment(cls) -> "TelegramQuantBot":
         token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
@@ -1277,29 +1273,6 @@ class TelegramQuantBot:
             LOG.exception("Reinforcement learning monitor failed")
             self.send_text(chat_id, "Không kiểm tra được bộ não học tăng cường: " + str(exc))
 
-    def _maybe_run_reinforcement_learning_monitor(self) -> None:
-        if not self.allowed_user_ids:
-            return
-        now = time.monotonic()
-        if now - self.last_reinforcement_check_at < self.reinforcement_check_interval_seconds:
-            return
-        self.last_reinforcement_check_at = now
-        try:
-            report = check_positions_and_learn(self.portfolio_store)
-            events = report.get("triggered_learning_events", [])
-            if not events:
-                return
-            message = format_learning_status(report)
-            # The bot only accepts private allowlisted users. User ID is the
-            # destination chat ID for those private conversations.
-            for user_id in sorted(self.allowed_user_ids):
-                try:
-                    self.send_text(user_id, message)
-                except Exception:
-                    LOG.exception("Could not send reinforcement learning notification")
-        except Exception:
-            LOG.exception("Automatic reinforcement learning monitor failed")
-
     def run_forever(self) -> None:
         # A bot token must use either webhooks or getUpdates, not both.
         webhook_info = self._call("getWebhookInfo")
@@ -1334,7 +1307,6 @@ class TelegramQuantBot:
                         LOG.exception("Failed to process Telegram update")
                     finally:
                         offset = int(update["update_id"]) + 1
-                self._maybe_run_reinforcement_learning_monitor()
             except KeyboardInterrupt:
                 LOG.info("Telegram bot stopped by keyboard interrupt.")
                 return

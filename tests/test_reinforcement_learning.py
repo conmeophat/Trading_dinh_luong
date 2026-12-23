@@ -146,7 +146,7 @@ def test_active_dqn_has_hard_block_when_existing_position_loss_reaches_ten_perce
     rl._atomic_json(model_path, document)
 
     result = rl.infer_active_policy(
-        market_frame(100),
+        market_frame(180),
         model_path=model_path,
         position_net_return_pct=-10.5,
     )
@@ -299,7 +299,7 @@ def test_legacy_local_checkpoint_falls_back_to_valid_repository_checkpoint(tmp_p
     monkeypatch.setattr(rl, "repository_model_path", lambda: repo_model)
 
     result = rl.infer_active_policy(
-        market_frame(100),
+        market_frame(180),
         model_path=local_model,
         position_net_return_pct=None,
     )
@@ -315,7 +315,7 @@ def test_policy_loads_committed_checkpoint_when_local_model_is_missing(tmp_path,
     monkeypatch.setattr(rl, "repository_model_path", lambda: repo_model)
 
     result = rl.infer_active_policy(
-        market_frame(100),
+        market_frame(180),
         model_path=tmp_path / "data" / "reinforcement_model.json",
     )
 

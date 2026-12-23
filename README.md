@@ -253,6 +253,8 @@ Halving calendar và event study là lớp nghiên cứu Python; nó chưa đư�
 | `NEWS_STORE_PATH` | File lịch sử điểm tin tức |
 | `NEWS_MAX_AGE_HOURS` | Tuổi tối đa của điểm news |
 | `PORTFOLIO_STORE_PATH` | File sổ danh mục cục bộ |
+| `CONTINUOUS_ENGINE_SCORE_INTERVAL_SECONDS` | Chu kỳ chấm forecast đáo hạn, mặc định 900 giây |
+| `CONTINUOUS_ENGINE_DQN_MONITOR_INTERVAL_SECONDS` | Chu kỳ giám sát ledger và DQN, mặc định 300 giây |
 | `AI_FORECAST_STORE_PATH` | File lịch sử forecast AI |
 | `FORECAST_PREDICTIONS_STORE_PATH` | File forecast do engine phát hành |
 | `FORECAST_OUTCOMES_STORE_PATH` | File kết quả forecast đã đến hạn |
@@ -1022,7 +1024,7 @@ Python `0.10.0` / Rust `0.8.0` nâng cấp bộ não từ DQN một tầng ẩn 
 
 #### Kích hoạt và dữ liệu huấn luyện
 
-- Telegram bot kiểm tra sổ vị thế mỗi 5 phút khi long-polling đang hoạt động.
+- Continuous Engine kiểm tra sổ vị thế đã đối soát mỗi 5 phút (mặc định), độc lập với Telegram polling.
 - PnL ròng ước tính tính cả phí mua và phí bán. Vị thế có PnL ròng **<= -10%** kích hoạt một đợt huấn luyện; khi hồi phục trên **-8%**, trạng thái trigger được đặt lại. Khi dữ liệu/kiểm định thiếu, hệ thống có thể thử lại sau 6 giờ.
 - Nguồn huấn luyện: OKX public Spot OHLCV 1H của BTC/ETH/SOL, lấy tối đa 5.000 nến mỗi tài sản (hoặc số nến API thực tế còn cung cấp).
 - Tập ví dụ bao phủ nhiều trạng thái tăng, giảm, đi ngang và biến động; không chỉ chọn các đoạn giảm sâu. Trigger từ vị thế lỗ quyết định **khi nào huấn luyện lại**, không quyết định loại trạng thái thị trường duy nhất được phép học.
@@ -1068,7 +1070,7 @@ Nếu không có `GITHUB_TOKEN`, checkpoint có thể được promote local nh�
 - DQN chỉ tác động đến phân bổ nghiên cứu tài khoản qua Telegram `/recommend`; không thay thế `/report`, `/brain`, CLI hoặc backtest.
 - Nếu DQN cho phép `ALLOW_SMALL_RESEARCH_ENTRY`, ngân sách nghiên cứu vẫn bị giới hạn tối đa 10% deployment cap và tối đa 10% USDT. Không có lệnh nào được gửi lên sàn.
 - DQN không tự đặt lệnh, không tự DCA, không tự bán, không sửa vị thế đang mở và không thể ghi đè SELL gate +1,5% của lệnh SELL thông thường. Protective stop trong backtest là ngoại lệ nghiên cứu riêng; nó không phải luồng thoát lệnh live.
-- Bot phải chạy liên tục mới giám sát mỗi 5 phút. Khi bot dừng, không có monitor nền.
+- Continuous Engine phải chạy trên worker luôn bật và có ledger đã đối soát trên persistent volume để DQN monitor hoạt động. Không có OKX private account sync nên engine không tự xác minh số lượng, giá vốn hoặc fill thực tế.
 - DQN chỉ học reward giả lập từ dữ liệu công khai. Promote không chứng minh có lợi thế thống kê; phải tiếp tục walk-forward, paper trading và đo kết quả thực tế.
 
 

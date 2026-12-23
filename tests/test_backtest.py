@@ -148,6 +148,8 @@ def test_backtest_reports_marked_to_market_sharpe_sortino_and_volatility_fields(
     report = analyze_with_rust(make_candles(120), initial_cash=1000.0)
     metrics = report["backtest"]
     assert "daily_volatility_pct" in metrics
+    assert "risk_exit_count" in metrics
+    assert metrics["risk_exit_count"] >= 0
     assert "annualized_sharpe_ratio" in metrics
     assert "annualized_sortino_ratio" in metrics
     if metrics["annualized_sharpe_ratio"] is not None:

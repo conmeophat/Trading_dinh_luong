@@ -32,6 +32,7 @@ class BacktestResult:
     unrealized_pnl: float
     blocked_loss_sell_count: int
     blocked_below_target_sell_count: int
+    risk_exit_count: int
     min_net_profit_pct: float
     daily_return_target_pct: float
     daily_return_target_step_pct: float

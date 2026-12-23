@@ -134,3 +134,85 @@ def test_save_state_writes_valid_json_atomically(tmp_path):
     save_state({"schema_version": 1, "status": "RUNNING"}, target)
     assert json.loads(target.read_text(encoding="utf-8"))["status"] == "RUNNING"
     assert not list(target.parent.glob("*.tmp"))
+
+
+
+def test_stale_feed_is_flagged_even_when_the_candle_cursor_did_not_advance(tmp_path):
+    state_path = tmp_path / "state.json"
+    state = load_state(state_path)
+    state["processed_as_of"]["BTC-USDT|1H"] = "2026-11-28T07:00:00+00:00"
+    save_state(state, state_path)
+
+    # Latest confirmed candle ended at 07:00; at 10:00 it is too old for 1H.
+    client = FakeClient([pd.Timestamp("2026-11-28T06:00:00Z")])
+    engine = ContinuousForecastEngine(
+        instruments=("BTC-USDT",),
+        bars=("1H",),
+        poll_seconds=30,
+        simulations=1000,
+        history_limit=500,
+        state_path=state_path,
+        history_path=tmp_path / "history.jsonl",
+        client=client,
+        forecast_fn=lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("A stale feed must never trigger a forecast.")
+        ),
+        forecast_scoring_fn=lambda **kwargs: {
+            "total_predictions": 0,
+            "pending_predictions": 0,
+            "scored_predictions": 0,
+            "newly_scored": 0,
+            "groups": [],
+        },
+    )
+
+    result = engine.run_cycle(
+        now=datetime(2026, 11, 28, 10, 0, tzinfo=timezone.utc)
+    )
+
+    assert result["failures"] == 1
+    saved = load_state(state_path)
+    feed = saved["feed_status"]["BTC-USDT|1H"]
+    assert feed["status"] == "STALE_DATA_RETRY_SCHEDULED"
+    assert "quá cũ" in feed["error"]
+
+
+def test_worker_scores_matured_forecasts_without_user_command(tmp_path):
+    client = FakeClient([pd.Timestamp("2026-11-28T09:00:00Z")])
+    scoring_calls = []
+
+    def fake_forecast(instrument, *, bar, history_limit, simulations, include_prediction_markets):
+        return make_report(instrument, bar, "2026-11-28T10:00:00+00:00")
+
+    def fake_score(*, now):
+        scoring_calls.append(now)
+        return {
+            "total_predictions": 12,
+            "pending_predictions": 8,
+            "scored_predictions": 4,
+            "newly_scored": 2,
+            "groups": [{"asset": "BTC", "sample_size": 4}],
+        }
+
+    engine = ContinuousForecastEngine(
+        instruments=("BTC-USDT",),
+        bars=("1H",),
+        poll_seconds=30,
+        simulations=1000,
+        history_limit=500,
+        state_path=tmp_path / "state.json",
+        history_path=tmp_path / "history.jsonl",
+        client=client,
+        forecast_fn=fake_forecast,
+        forecast_scoring_fn=fake_score,
+        score_interval_seconds=900,
+    )
+    now = datetime(2026, 11, 28, 10, 0, tzinfo=timezone.utc)
+
+    engine.run_cycle(now=now)
+    engine.run_cycle(now=now)
+
+    assert len(scoring_calls) == 1
+    saved = load_state(tmp_path / "state.json")
+    assert saved["forecast_score_snapshot"]["total_predictions"] == 12
+    assert saved["forecast_score_snapshot"]["newly_scored"] == 2

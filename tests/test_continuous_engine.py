@@ -216,3 +216,58 @@ def test_worker_scores_matured_forecasts_without_user_command(tmp_path):
     saved = load_state(tmp_path / "state.json")
     assert saved["forecast_score_snapshot"]["total_predictions"] == 12
     assert saved["forecast_score_snapshot"]["newly_scored"] == 2
+
+
+
+def test_worker_runs_dqn_position_supervision_independently_of_telegram(tmp_path):
+    client = FakeClient([pd.Timestamp("2026-11-28T09:00:00Z")])
+    monitor_calls = []
+
+    def fake_forecast(instrument, *, bar, history_limit, simulations, include_prediction_markets):
+        return make_report(instrument, bar, "2026-11-28T10:00:00+00:00")
+
+    def fake_score(*, now):
+        return {
+            "total_predictions": 0,
+            "pending_predictions": 0,
+            "scored_predictions": 0,
+            "newly_scored": 0,
+            "groups": [],
+        }
+
+    def fake_dqn_monitor():
+        monitor_calls.append(True)
+        return {
+            "checked_at_utc": "2026-11-28T10:00:00+00:00",
+            "trigger_threshold_pct": -10.0,
+            "reset_threshold_pct": -8.0,
+            "positions": [{"asset": "BTC", "status": "MONITORING"}],
+            "triggered_learning_events": [],
+            "active_model_generation": 3,
+            "active_model_source": "local",
+            "monitor_data_source": "manual_portfolio_ledger_plus_public_OKX_ticker",
+        }
+
+    engine = ContinuousForecastEngine(
+        instruments=("BTC-USDT",),
+        bars=("1H",),
+        poll_seconds=30,
+        simulations=1000,
+        history_limit=500,
+        state_path=tmp_path / "state.json",
+        history_path=tmp_path / "history.jsonl",
+        client=client,
+        forecast_fn=fake_forecast,
+        forecast_scoring_fn=fake_score,
+        dqn_monitor_fn=fake_dqn_monitor,
+        dqn_monitor_interval_seconds=300,
+    )
+    now = datetime(2026, 11, 28, 10, 0, tzinfo=timezone.utc)
+
+    engine.run_cycle(now=now)
+    engine.run_cycle(now=now)
+
+    assert len(monitor_calls) == 1
+    saved = load_state(tmp_path / "state.json")
+    assert saved["dqn_monitor_snapshot"]["active_model_generation"] == 3
+    assert saved["dqn_monitor_snapshot"]["positions"][0]["asset"] == "BTC"
